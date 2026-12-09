@@ -26,10 +26,11 @@ We are committed to providing a welcoming and inspiring community for all. Pleas
 ## Getting Started
 
 ### Prerequisites
-- Zig 0.15.2 or later
+- Zig 0.17.1
 - Git
 - LLVM 22 for the currently linked compiler backend
-- (Optional) GCC or Clang for C compilation
+- GCC or Clang for native executable generation (not required for interpreter-only use)
+- PowerShell 7 (`pwsh`) to run the cross-platform test scripts
 
 ### Building from Source
 ```bash
@@ -39,37 +40,17 @@ zig build
 ```
 
 ### Running Tests
-```bash
-# Run all examples
-./zig-out/bin/elba examples/hello_world.elba
 
-# Run with different backends
-./zig-out/bin/elba --compile --run-ir examples/fibonacci.elba
-./zig-out/bin/elba --compile --compile-c examples/arrays.elba
-./zig-out/bin/elba --compile --compile-llvm examples/llvm_demo.elba
+```powershell
+pwsh -File ./run_tests.ps1
+pwsh -File ./verify_examples.ps1
+pwsh -File ./verify_failures.ps1
 ```
 
 ## Development Setup
 
-### Project Structure
-```
-elba/
-├── src/
-│   ├── main.zig              # Entry point
-│   ├── frontend/             # Lexer, parser, type checker
-│   ├── backend/              # Interpreters, IR, optimizers
-│   ├── codegen/              # C and LLVM code generators
-│   └── utils/                # CLI, REPL, error reporting
-├── std/                      # Standard library
-├── examples/                 # Example programs
-├── tests/                    # Test suite
-└── build.zig                 # Build configuration
-```
-
-### Key Components
-1. **Frontend**: Lexer → Parser → Type Checker → AST
-2. **IR Layer**: IR Generator → Optimizer → IR
-3. **Backends**: AST Interpreter, IR Interpreter, C Codegen, LLVM Codegen
+See [DEVELOPMENT.md](DEVELOPMENT.md) for the architecture, build instructions,
+test workflows, and debugging commands.
 
 ## How to Contribute
 
@@ -202,7 +183,7 @@ Aim to test:
 3. ✅ New tests added for new features
 4. ✅ Code formatted (`zig fmt`)
 5. ✅ Documentation updated
-6. ✅ CHANGELOG.md updated
+6. ✅ CHANGELOG.md updated when the change warrants a release note
 
 ### PR Description Template
 ```markdown
@@ -288,14 +269,6 @@ Bad:
 ## Questions?
 
 - 💬 Open a GitHub Discussion
-- 📧 Email: [maintainer email]
 - 🐛 Report bugs in Issues
-
-## Recognition
-
-Contributors will be:
-- Listed in CONTRIBUTORS.md
-- Mentioned in release notes
-- Credited in documentation
 
 Thank you for helping make Elba better! 🚀

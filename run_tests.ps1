@@ -7,8 +7,9 @@ param(
     [String]$Filter = "*.elba"
 )
 
-$testDir = "tests"
-$elbaExe = ".\zig-out\bin\elba.exe"
+$testDir = Join-Path $PSScriptRoot "tests"
+$exeSuffix = if ($env:OS -eq "Windows_NT") { ".exe" } else { "" }
+$elbaExe = Join-Path $PSScriptRoot "zig-out/bin/elba$exeSuffix"
 $passed = 0
 $expectedRejected = 0
 $failed = 0
@@ -46,13 +47,21 @@ function Invoke-Captured {
     }
 }
 
+$startup = Invoke-Captured $elbaExe @("--version")
+if ($startup.ExitCode -ne 0) {
+    Write-Host "Error: Elba executable failed to start (exit code $($startup.ExitCode))." -ForegroundColor Red
+    Write-Host "Rebuild with 'zig build' and ensure the LLVM runtime libraries are available." -ForegroundColor Yellow
+    $startup.Output | ForEach-Object { Write-Host "  $_" -ForegroundColor DarkGray }
+    exit 1
+}
+
 # Get all test files
 $testFiles = Get-ChildItem $testDir -Filter $Filter -Recurse | Where-Object { $_.Name -match '^test_.*\.elba$' -or $_.Name -match '^comprehensive_test\.elba$' }
 $expectedFailureFiles = Get-ChildItem $testDir -Filter $Filter -Recurse | Where-Object { $_.Name -match '^expect_fail_.*\.elba$' }
 
-if ($testFiles.Count -eq 0) {
+if ($testFiles.Count -eq 0 -and $expectedFailureFiles.Count -eq 0) {
     Write-Host "No test files found matching pattern $Filter in $testDir" -ForegroundColor Yellow
-    exit 0
+    exit 1
 }
 
 Write-Host "=====================================" -ForegroundColor Cyan

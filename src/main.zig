@@ -20,9 +20,112 @@ const cli = @import("utils/cli.zig");
 const repl = @import("utils/repl.zig");
 const benchmark = @import("utils/benchmark.zig");
 
+fn readFileAlloc(allocator: std.mem.Allocator, io: std.Io, path: []const u8) ![]u8 {
+    const file = try std.Io.Dir.cwd().openFile(io, path, .{});
+    defer file.close(io);
+
+    var read_buffer: [4096]u8 = undefined;
+    var reader = file.reader(io, &read_buffer);
+    return reader.interface.allocRemaining(allocator, .limited(1024 * 1024));
+}
+
+fn writeFile(io: std.Io, path: []const u8, contents: []const u8) !void {
+    const file = try std.Io.Dir.cwd().createFile(io, path, .{});
+    defer file.close(io);
+
+    var writer = file.writer(io, &.{});
+    try writer.interface.writeAll(contents);
+}
+
+fn nativeExecutablePath(allocator: std.mem.Allocator, base_path: []const u8) ![]const u8 {
+    const extension = if (@import("builtin").os.tag == .windows) ".exe" else "";
+    return std.fmt.allocPrint(allocator, "{s}{s}", .{ base_path, extension });
+}
+
+fn findCompilerInDirectory(
+    allocator: std.mem.Allocator,
+    io: std.Io,
+    directory: []const u8,
+    name: []const u8,
+) !?[]const u8 {
+    const path = try std.fs.path.join(allocator, &.{ directory, name });
+    const file = std.Io.Dir.openFileAbsolute(io, path, .{}) catch {
+        allocator.free(path);
+        return null;
+    };
+    file.close(io);
+    return path;
+}
+
+fn findWindowsCompiler(
+    allocator: std.mem.Allocator,
+    io: std.Io,
+    environ_map: *const std.process.Environ.Map,
+) !?[]const u8 {
+    const compiler_names = [_][]const u8{ "gcc.exe", "clang.exe" };
+    for (compiler_names) |name| {
+        if (environ_map.get("LLVM_ROOT")) |root| {
+            const bin_dir = try std.fs.path.join(allocator, &.{ root, "bin" });
+            defer allocator.free(bin_dir);
+            if (try findCompilerInDirectory(allocator, io, bin_dir, name)) |path| return path;
+            if (try findCompilerInDirectory(allocator, io, root, name)) |path| return path;
+        }
+
+        const path = environ_map.get("PATH") orelse continue;
+        var entries = std.mem.tokenizeScalar(u8, path, ';');
+        while (entries.next()) |entry| {
+            if (try findCompilerInDirectory(allocator, io, entry, name)) |compiler| return compiler;
+            if (!std.ascii.eqlIgnoreCase(std.fs.path.basename(entry), "bin")) {
+                const bin_dir = try std.fs.path.join(allocator, &.{ entry, "bin" });
+                defer allocator.free(bin_dir);
+                if (try findCompilerInDirectory(allocator, io, bin_dir, name)) |compiler| return compiler;
+            }
+        }
+    }
+    return null;
+}
+
+fn runCommand(
+    allocator: std.mem.Allocator,
+    io: std.Io,
+    environ_map: *const std.process.Environ.Map,
+    argv: []const []const u8,
+) !std.process.Child.Term {
+    var child_environment = try environ_map.clone(allocator);
+    defer child_environment.deinit();
+
+    const child_argv = try allocator.dupe([]const u8, argv);
+    defer allocator.free(child_argv);
+    var compiler_path: ?[]const u8 = null;
+    defer if (compiler_path) |path| allocator.free(path);
+
+    if (@import("builtin").os.tag == .windows and std.mem.eql(u8, argv[0], "gcc")) {
+        compiler_path = try findWindowsCompiler(allocator, io, environ_map);
+        if (compiler_path) |path| {
+            child_argv[0] = path;
+            const compiler_dir = std.fs.path.dirname(path) orelse return error.InvalidCompilerPath;
+            const current_path = child_environment.get("PATH") orelse "";
+            const updated_path = try std.fmt.allocPrint(allocator, "{s};{s}", .{ compiler_dir, current_path });
+            defer allocator.free(updated_path);
+            try child_environment.put("PATH", updated_path);
+        } else {
+            std.debug.print("Error: GCC or Clang was not found. Add its bin directory to PATH or set LLVM_ROOT.\n", .{});
+            return error.CompilerNotFound;
+        }
+    }
+
+    var child = try std.process.spawn(io, .{
+        .argv = child_argv,
+        .environ_map = &child_environment,
+    });
+    defer child.kill(io);
+    return try child.wait(io);
+}
+
 // Helper to load and parse a module file
 fn loadModule(
     allocator: std.mem.Allocator,
+    io: std.Io,
     module_path: []const u8,
     source_dir: []const u8,
 ) ![]Stmt {
@@ -30,10 +133,7 @@ fn loadModule(
     const full_path = try std.fs.path.join(allocator, &[_][]const u8{ source_dir, module_path });
     defer allocator.free(full_path);
 
-    const file = try std.fs.cwd().openFile(full_path, .{});
-    defer file.close();
-
-    const module_source = try file.readToEndAlloc(allocator, 1024 * 1024);
+    const module_source = try readFileAlloc(allocator, io, full_path);
     // Don't free module_source - the arena allocator will handle it
 
     const module_error_reporter = ErrorReporter.init(module_source, module_path);
@@ -49,13 +149,12 @@ fn loadModule(
     return try statements.toOwnedSlice(allocator);
 }
 
-pub fn main() !void {
-    var gpa = std.heap.GeneralPurposeAllocator(.{}){};
-    defer _ = gpa.deinit();
-    const allocator = gpa.allocator();
+pub fn main(init: std.process.Init) !void {
+    const allocator = init.gpa;
+    const args = try init.minimal.args.toSlice(init.arena.allocator());
 
     // Parse command line arguments
-    var options = try cli.parseArgs(allocator);
+    var options = try cli.parseArgs(allocator, args);
     defer options.deinit();
 
     switch (options.command) {
@@ -68,11 +167,11 @@ pub fn main() !void {
             return;
         },
         .repl => {
-            try repl.run(allocator);
+            try repl.run(allocator, init.io);
             return;
         },
         .benchmark => {
-            var bench = benchmark.Benchmark.init(allocator);
+            var bench = benchmark.Benchmark.init(allocator, init.io);
             try bench.runSuite();
             return;
         },
@@ -82,7 +181,7 @@ pub fn main() !void {
                 cli.printHelp();
                 return;
             };
-            try compileFile(allocator, file_path, options);
+            try compileFile(allocator, init.io, init.environ_map, file_path, options);
         },
         .run, .check => {
             const file_path = options.file_path orelse {
@@ -90,19 +189,21 @@ pub fn main() !void {
                 cli.printHelp();
                 return;
             };
-            try runFile(allocator, file_path, options);
+            try runFile(allocator, init.io, file_path, options);
         },
     }
 }
 
-fn runFile(allocator: std.mem.Allocator, file_path: []const u8, options: cli.Options) !void {
+fn runFile(
+    allocator: std.mem.Allocator,
+    io: std.Io,
+    file_path: []const u8,
+    options: cli.Options,
+) !void {
     // Get the directory of the source file for module resolution
     const source_dir = std.fs.path.dirname(file_path) orelse ".";
 
-    const file = try std.fs.cwd().openFile(file_path, .{});
-    defer file.close();
-
-    const source = try file.readToEndAlloc(allocator, 1024 * 1024);
+    const source = try readFileAlloc(allocator, io, file_path);
     defer allocator.free(source);
 
     // Arena allocator for AST
@@ -146,7 +247,7 @@ fn runFile(allocator: std.mem.Allocator, file_path: []const u8, options: cli.Opt
             const import = stmt.import_stmt;
 
             // Load the module
-            const module_stmts = try loadModule(ast_allocator, import.module_path, source_dir);
+            const module_stmts = try loadModule(ast_allocator, io, import.module_path, source_dir);
 
             // Process each statement in the module
             for (module_stmts) |module_stmt| {
@@ -292,6 +393,7 @@ fn importSelects(import: Stmt.ImportStmt, statement: Stmt) bool {
 
 fn appendExpandedImports(
     allocator: std.mem.Allocator,
+    io: std.Io,
     output: *std.ArrayList(Stmt),
     statements: []const Stmt,
     source_dir: []const u8,
@@ -303,7 +405,7 @@ fn appendExpandedImports(
         }
 
         const import = statement.import_stmt;
-        const module_statements = try loadModule(allocator, import.module_path, source_dir);
+        const module_statements = try loadModule(allocator, io, import.module_path, source_dir);
         const module_path = try std.fs.path.join(allocator, &[_][]const u8{ source_dir, import.module_path });
         const module_dir = std.fs.path.dirname(module_path) orelse source_dir;
 
@@ -311,7 +413,7 @@ fn appendExpandedImports(
             // Dependencies declared by the imported module must be expanded even
             // when the outer import selects only one exported declaration.
             if (module_statement == .import_stmt) {
-                try appendExpandedImports(allocator, output, &[_]Stmt{module_statement}, module_dir);
+                try appendExpandedImports(allocator, io, output, &[_]Stmt{module_statement}, module_dir);
             } else if (importSelects(import, module_statement)) {
                 try output.append(allocator, module_statement);
             }
@@ -321,11 +423,12 @@ fn appendExpandedImports(
 
 fn expandImports(
     allocator: std.mem.Allocator,
+    io: std.Io,
     statements: []const Stmt,
     source_dir: []const u8,
 ) !std.ArrayList(Stmt) {
     var expanded = try std.ArrayList(Stmt).initCapacity(allocator, statements.len);
-    try appendExpandedImports(allocator, &expanded, statements, source_dir);
+    try appendExpandedImports(allocator, io, &expanded, statements, source_dir);
     return expanded;
 }
 
@@ -356,12 +459,15 @@ fn optimizeIR(allocator: std.mem.Allocator, program: *ir.Program) !void {
     try optimizer.optimize(program);
 }
 
-fn compileFile(allocator: std.mem.Allocator, file_path: []const u8, options: cli.Options) !void {
+fn compileFile(
+    allocator: std.mem.Allocator,
+    io: std.Io,
+    environ_map: *const std.process.Environ.Map,
+    file_path: []const u8,
+    options: cli.Options,
+) !void {
     // Read source file
-    const file = try std.fs.cwd().openFile(file_path, .{});
-    defer file.close();
-
-    const source = try file.readToEndAlloc(allocator, 1024 * 1024);
+    const source = try readFileAlloc(allocator, io, file_path);
     defer allocator.free(source);
 
     // Arena allocator for AST
@@ -376,10 +482,12 @@ fn compileFile(allocator: std.mem.Allocator, file_path: []const u8, options: cli
     // Parse source into AST
     const parsed_statements = try parseSource(ast_allocator, source, file_path);
     const source_dir = std.fs.path.dirname(file_path) orelse ".";
-    const statements = try expandImports(ast_allocator, parsed_statements.items, source_dir);
+    const statements = try expandImports(ast_allocator, io, parsed_statements.items, source_dir);
 
     // Type check
-    try typeCheckProgram(allocator, statements.items);
+    // IR generation reads inferred aggregate types stored on the AST, so keep
+    // type-checker allocations alive for the lifetime of this AST arena.
+    try typeCheckProgram(ast_allocator, statements.items);
 
     if (options.verbose) {
         std.debug.print("✓ Type check passed!\n", .{});
@@ -472,10 +580,7 @@ fn compileFile(allocator: std.mem.Allocator, file_path: []const u8, options: cli
         };
         defer allocator.free(c_output);
 
-        const c_file = try std.fs.cwd().createFile(c_output, .{});
-        defer c_file.close();
-
-        try c_file.writeAll(c_code);
+        try writeFile(io, c_output, c_code);
 
         if (options.verbose) {
             std.debug.print("✓ C code written to '{s}'\n", .{c_output});
@@ -494,7 +599,7 @@ fn compileFile(allocator: std.mem.Allocator, file_path: []const u8, options: cli
             else
                 c_output;
 
-            const exe_output = try std.fmt.allocPrint(allocator, "{s}.exe", .{exe_name});
+            const exe_output = try nativeExecutablePath(allocator, exe_name);
             defer allocator.free(exe_output);
 
             const compile_args = [_][]const u8{
@@ -505,19 +610,15 @@ fn compileFile(allocator: std.mem.Allocator, file_path: []const u8, options: cli
                 "-lm", // Link math library
             };
 
-            var child = std.process.Child.init(&compile_args, allocator);
-            child.stdout_behavior = .Inherit;
-            child.stderr_behavior = .Inherit;
-
-            const term = try child.spawnAndWait();
-            if (term.Exited == 0) {
+            const term = try runCommand(allocator, io, environ_map, &compile_args);
+            if (term.success()) {
                 if (options.verbose) {
                     std.debug.print("✓ Compiled to '{s}'\n", .{exe_output});
                 } else {
                     std.debug.print("Executable: '{s}'\n", .{exe_output});
                 }
             } else {
-                std.debug.print("Error: C compilation failed with exit code {d}\n", .{term.Exited});
+                std.debug.print("Error: C compilation failed ({f})\n", .{term});
                 return error.CompilationFailed;
             }
         }
@@ -589,7 +690,7 @@ fn compileFile(allocator: std.mem.Allocator, file_path: []const u8, options: cli
             }
 
             // Link to executable
-            const exe_output = try std.fmt.allocPrint(allocator, "{s}.exe", .{obj_name});
+            const exe_output = try nativeExecutablePath(allocator, obj_name);
             defer allocator.free(exe_output);
 
             const link_args = [_][]const u8{
@@ -600,19 +701,15 @@ fn compileFile(allocator: std.mem.Allocator, file_path: []const u8, options: cli
                 "-lm",
             };
 
-            var child = std.process.Child.init(&link_args, allocator);
-            child.stdout_behavior = .Inherit;
-            child.stderr_behavior = .Inherit;
-
-            const term = try child.spawnAndWait();
-            if (term.Exited == 0) {
+            const term = try runCommand(allocator, io, environ_map, &link_args);
+            if (term.success()) {
                 if (options.verbose) {
                     std.debug.print("✓ Linked to '{s}'\n", .{exe_output});
                 } else {
                     std.debug.print("Executable: '{s}'\n", .{exe_output});
                 }
             } else {
-                std.debug.print("Error: Linking failed with exit code {d}\n", .{term.Exited});
+                std.debug.print("Error: Linking failed ({f})\n", .{term});
                 return error.LinkingFailed;
             }
         }
@@ -622,10 +719,9 @@ fn compileFile(allocator: std.mem.Allocator, file_path: []const u8, options: cli
 
     // Save to file if output path specified
     if (options.output_file) |output_path| {
-        const output_file = try std.fs.cwd().createFile(output_path, .{});
-        defer output_file.close();
-
-        try ir.writeProgramToFile(program, output_file, allocator);
+        const output_file = try std.Io.Dir.cwd().createFile(io, output_path, .{});
+        defer output_file.close(io);
+        try ir.writeProgramToFile(program, output_file, io, allocator);
 
         if (options.verbose) {
             std.debug.print("✓ IR written to '{s}'\n", .{output_path});
@@ -643,11 +739,10 @@ fn compileFile(allocator: std.mem.Allocator, file_path: []const u8, options: cli
         const output_name = try std.fmt.allocPrint(allocator, "{s}.elbr", .{name_no_ext});
         defer allocator.free(output_name);
 
-        const output_file = try std.fs.cwd().createFile(output_name, .{});
-        defer output_file.close();
-
+        const output_file = try std.Io.Dir.cwd().createFile(io, output_name, .{});
+        defer output_file.close(io);
         // Write IR to file
-        try ir.writeProgramToFile(program, output_file, allocator);
+        try ir.writeProgramToFile(program, output_file, io, allocator);
 
         std.debug.print("Compiled to '{s}'\n", .{output_name});
     }

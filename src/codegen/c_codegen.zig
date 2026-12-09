@@ -309,23 +309,48 @@ pub const CCodeGen = struct {
             try self.writeLine("// ============================================");
             try self.writeLine("// Memory Management");
             try self.writeLine("// ============================================");
-            try self.writeLine("#define MAX_ALLOCATIONS 1024");
-            try self.writeLine("static void* allocations[MAX_ALLOCATIONS];");
-            try self.writeLine("static int allocation_count = 0;");
+            try self.writeLine("static void** allocations = NULL;");
+            try self.writeLine("static size_t allocation_count = 0;");
+            try self.writeLine("static size_t allocation_capacity = 0;");
+            try self.writeLine("static void elba_cleanup(void);");
             try self.writeLine("");
             try self.writeLine("static void* elba_malloc(size_t size) {");
-            try self.writeLine("    void* ptr = malloc(size);");
-            try self.writeLine("    if (ptr && allocation_count < MAX_ALLOCATIONS) {");
-            try self.writeLine("        allocations[allocation_count++] = ptr;");
+            try self.writeLine("    void* ptr = malloc(size ? size : 1);");
+            try self.writeLine("    if (!ptr) {");
+            try self.writeLine("        fprintf(stderr, \"Memory allocation failed!\\n\");");
+            try self.writeLine("        elba_cleanup();");
+            try self.writeLine("        exit(1);");
             try self.writeLine("    }");
+            try self.writeLine("    if (allocation_count == allocation_capacity) {");
+            try self.writeLine("        size_t new_capacity = allocation_capacity ? allocation_capacity * 2 : 64;");
+            try self.writeLine("        if (new_capacity < allocation_capacity || new_capacity > SIZE_MAX / sizeof(*allocations)) {");
+            try self.writeLine("            free(ptr);");
+            try self.writeLine("            fprintf(stderr, \"Too many tracked allocations!\\n\");");
+            try self.writeLine("            elba_cleanup();");
+            try self.writeLine("            exit(1);");
+            try self.writeLine("        }");
+            try self.writeLine("        void** new_allocations = (void**)realloc(allocations, new_capacity * sizeof(*allocations));");
+            try self.writeLine("        if (!new_allocations) {");
+            try self.writeLine("            free(ptr);");
+            try self.writeLine("            fprintf(stderr, \"Memory allocation failed!\\n\");");
+            try self.writeLine("            elba_cleanup();");
+            try self.writeLine("            exit(1);");
+            try self.writeLine("        }");
+            try self.writeLine("        allocations = new_allocations;");
+            try self.writeLine("        allocation_capacity = new_capacity;");
+            try self.writeLine("    }");
+            try self.writeLine("    allocations[allocation_count++] = ptr;");
             try self.writeLine("    return ptr;");
             try self.writeLine("}");
             try self.writeLine("");
             try self.writeLine("static void elba_cleanup(void) {");
-            try self.writeLine("    for (int i = 0; i < allocation_count; i++) {");
+            try self.writeLine("    for (size_t i = 0; i < allocation_count; i++) {");
             try self.writeLine("        free(allocations[i]);");
             try self.writeLine("    }");
+            try self.writeLine("    free(allocations);");
+            try self.writeLine("    allocations = NULL;");
             try self.writeLine("    allocation_count = 0;");
+            try self.writeLine("    allocation_capacity = 0;");
             try self.writeLine("}");
             try self.writeLine("");
         } else {
@@ -445,16 +470,16 @@ pub const CCodeGen = struct {
 
         if (self.uses_tagged_values) {
             try self.write("#define ELBA_TAG_FLOAT ");
-            try self.writeInt(@intFromEnum(ValueType.float));
+            try self.writeInt(@backingInt(ValueType.float));
             try self.writeLine("");
             try self.write("#define ELBA_TAG_STRING ");
-            try self.writeInt(@intFromEnum(ValueType.string));
+            try self.writeInt(@backingInt(ValueType.string));
             try self.writeLine("");
             try self.write("#define ELBA_TAG_OPTIONAL ");
-            try self.writeInt(@intFromEnum(ValueType.optional));
+            try self.writeInt(@backingInt(ValueType.optional));
             try self.writeLine("");
             try self.write("#define ELBA_TAG_UNION ");
-            try self.writeInt(@intFromEnum(ValueType.union_type));
+            try self.writeInt(@backingInt(ValueType.union_type));
             try self.writeLine("");
             try self.writeLine("static bool elba_tagged_equal(const ElbaTaggedValue* left, const ElbaTaggedValue* right) {");
             try self.writeLine("    if (!left || !right) return left == right;");
@@ -1694,15 +1719,15 @@ pub const CCodeGen = struct {
                 const negate = inst.operand2 != 0;
                 if (actual_type == .optional or actual_type == .union_type) {
                     const target_tag: i64 = switch (inst.operand1) {
-                        1 => @intFromEnum(ValueType.int),
-                        2 => @intFromEnum(ValueType.float),
-                        3 => @intFromEnum(ValueType.string),
-                        4 => @intFromEnum(ValueType.bool),
-                        5 => @intFromEnum(ValueType.struct_type),
-                        6 => @intFromEnum(ValueType.array),
-                        7 => @intFromEnum(ValueType.null_type),
-                        8 => @intFromEnum(ValueType.optional),
-                        9 => @intFromEnum(ValueType.union_type),
+                        1 => @backingInt(ValueType.int),
+                        2 => @backingInt(ValueType.float),
+                        3 => @backingInt(ValueType.string),
+                        4 => @backingInt(ValueType.bool),
+                        5 => @backingInt(ValueType.struct_type),
+                        6 => @backingInt(ValueType.array),
+                        7 => @backingInt(ValueType.null_type),
+                        8 => @backingInt(ValueType.optional),
+                        9 => @backingInt(ValueType.union_type),
                         else => -1,
                     };
                     try self.writeLine("{");
@@ -1752,7 +1777,7 @@ pub const CCodeGen = struct {
                 try self.writeLine("ElbaTaggedValue* tagged = (ElbaTaggedValue*)elba_malloc(sizeof(ElbaTaggedValue));");
                 try self.writeIndent();
                 try self.write("tagged->tag = ");
-                try self.writeInt(@intFromEnum(payload_type));
+                try self.writeInt(@backingInt(payload_type));
                 try self.writeLine(";");
                 try self.writeIndent();
                 try self.writeLine("tagged->bits = payload.bits;");
@@ -1847,3 +1872,29 @@ pub const CCodeGen = struct {
         }
     }
 };
+
+test "C allocation tracking grows beyond a fixed capacity" {
+    const instructions = [_]Instruction{
+        Instruction.withString(.load_const_str, "sample"),
+        Instruction.simple(.pop),
+    };
+    const functions = [_]Function{.{
+        .name = "main",
+        .param_count = 0,
+        .local_count = 0,
+        .instructions = &instructions,
+    }};
+    const program = Program{
+        .functions = &functions,
+        .string_pool = &.{},
+        .entry_point = "main",
+    };
+    var codegen = try CCodeGen.init(std.testing.allocator);
+    defer codegen.deinit();
+
+    const source = try codegen.generate(program);
+    try std.testing.expect(std.mem.indexOf(u8, source, "allocation_capacity * 2") != null);
+    try std.testing.expect(std.mem.indexOf(u8, source, "malloc(size ? size : 1)") != null);
+    try std.testing.expect(std.mem.indexOf(u8, source, "MAX_ALLOCATIONS") == null);
+    try std.testing.expect(std.mem.indexOf(u8, source, "free(allocations)") != null);
+}

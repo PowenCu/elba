@@ -1,0 +1,9 @@
+let accumulated: str = "";
+let count: int = 0;
+
+while (count < 1100) {
+    accumulated = str_concat(accumulated, "x");
+    count = count + 1;
+}
+
+println(int_to_str(str_len(accumulated)));

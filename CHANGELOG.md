@@ -145,7 +145,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Improved
 - 🚀 **Performance**: LLVM backend now handles real-world programs
 - ✅ **Reliability**: Extensive testing with complex control flow patterns
-- ✅ **Test Suite**: All 12 tests now passing (100% pass rate)
+- ✅ **Test Suite**: Positive and expected-failure programs are checked across the supported backends
 - 📊 **Coverage**: Most common programming patterns now supported
 
 ## [0.1.0] - 2025-10-19
@@ -201,22 +201,8 @@ Source Code → Lexer → Parser → Type Checker → IR Generator →
   → Optimizer → Backend (AST/IR/C/LLVM) → Output
 ```
 
-#### Performance
-- AST Interpreter: Baseline (1x)
-- IR Interpreter: 5x faster
-- IR Optimized: 10x faster
-- C Compiled: 50x faster
-- **LLVM Compiled: 100x faster** 🚀
-
-#### Code Statistics
-- Total lines: ~9,600
-- Frontend: ~3,900 lines
-- Backend: ~2,900 lines
-- Codegen: ~2,100 lines
-- Utilities: ~700 lines
-
 ### Dependencies
-- Zig 0.15.2 or later (build system and compiler)
+- Zig 0.17.1
 - LLVM 22 (linked by the current compiler build)
 - GCC or Clang (for C code compilation, optional)
 

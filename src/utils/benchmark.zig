@@ -27,9 +27,10 @@ pub const Metrics = struct {
 /// Benchmark suite for Elba IR system
 pub const Benchmark = struct {
     allocator: std.mem.Allocator,
+    io: std.Io,
 
-    pub fn init(allocator: std.mem.Allocator) Benchmark {
-        return .{ .allocator = allocator };
+    pub fn init(allocator: std.mem.Allocator, io: std.Io) Benchmark {
+        return .{ .allocator = allocator, .io = io };
     }
 
     /// Run a complete benchmark suite
@@ -181,11 +182,11 @@ pub const Benchmark = struct {
         });
 
         // Benchmark execution (unoptimized)
-        var timer_unopt = try std.time.Timer.start();
+        const start_unopt = std.Io.Clock.awake.now(self.io);
         var interp_unopt = try ir_interpreter.Interpreter.init(arena_allocator, program_unopt, false);
         defer interp_unopt.deinit();
         try interp_unopt.execute();
-        const duration_unopt = timer_unopt.read();
+        const duration_unopt: u64 = @intCast(start_unopt.durationTo(std.Io.Clock.awake.now(self.io)).nanoseconds);
 
         std.debug.print("  Execution (unoptimized): {d} ns ({d:.2} us)\n", .{
             duration_unopt,
@@ -193,11 +194,11 @@ pub const Benchmark = struct {
         });
 
         // Benchmark execution (optimized)
-        var timer_opt = try std.time.Timer.start();
+        const start_opt = std.Io.Clock.awake.now(self.io);
         var interp_opt = try ir_interpreter.Interpreter.init(arena_allocator, program_opt, false);
         defer interp_opt.deinit();
         try interp_opt.execute();
-        const duration_opt = timer_opt.read();
+        const duration_opt: u64 = @intCast(start_opt.durationTo(std.Io.Clock.awake.now(self.io)).nanoseconds);
 
         std.debug.print("  Execution (optimized): {d} ns ({d:.2} us)\n", .{
             duration_opt,

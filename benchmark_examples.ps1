@@ -6,8 +6,9 @@ param(
     [Switch]$Verbose
 )
 
-$examplesDir = "examples"
-$elbaExe = ".\zig-out\bin\elba.exe"
+$examplesDir = Join-Path $PSScriptRoot "examples"
+$exeSuffix = if ($env:OS -eq "Windows_NT") { ".exe" } else { "" }
+$elbaExe = Join-Path $PSScriptRoot "zig-out/bin/elba$exeSuffix"
 
 # Check if elba executable exists
 if (!(Test-Path $elbaExe)) {
@@ -20,17 +21,18 @@ $exampleFiles = Get-ChildItem $examplesDir -Filter $Filter -Recurse | Where-Obje
 
 if ($exampleFiles.Count -eq 0) {
     Write-Host "No example files found matching pattern $Filter in $examplesDir" -ForegroundColor Yellow
-    exit 0
+    exit 1
 }
 
 Write-Host "=====================================" -ForegroundColor Cyan
-Write-Host "Elba Performance Benchmark" -ForegroundColor Cyan
+Write-Host "Elba Default-Interpreter Benchmark" -ForegroundColor Cyan
 Write-Host "=====================================" -ForegroundColor Cyan
 Write-Host "Testing $($exampleFiles.Count) example file(s)" -ForegroundColor Green
 Write-Host ""
 
 $totalTime = 0
 $results = @()
+$failed = 0
 
 foreach ($file in $exampleFiles) {
     $name = $file.Name
@@ -41,8 +43,11 @@ foreach ($file in $exampleFiles) {
         $times = @()
         for ($i = 0; $i -lt 3; $i++) {
             $sw = [System.Diagnostics.Stopwatch]::StartNew()
-            $output = & $elbaExe $file.FullName 2>&1 | Out-Null
+            & $elbaExe $file.FullName 2>&1 | Out-Null
             $sw.Stop()
+            if ($LASTEXITCODE -ne 0) {
+                throw "Program exited with code $LASTEXITCODE"
+            }
             $times += $sw.ElapsedMilliseconds
         }
         
@@ -56,6 +61,7 @@ foreach ($file in $exampleFiles) {
         }
     } catch {
         Write-Host "ERROR" -ForegroundColor Red
+        $failed++
         if ($Verbose) {
             Write-Host "  $($_.Exception.Message)" -ForegroundColor DarkRed
         }
@@ -74,4 +80,10 @@ $results | Sort-Object Time -Descending | ForEach-Object {
 
 Write-Host ""
 Write-Host "Total time: $([Math]::Round($totalTime, 2))ms" -ForegroundColor Cyan
-Write-Host "Average time: $([Math]::Round($totalTime / $results.Count, 2))ms" -ForegroundColor Cyan
+if ($results.Count -gt 0) {
+    Write-Host "Average time: $([Math]::Round($totalTime / $results.Count, 2))ms" -ForegroundColor Cyan
+}
+if ($failed -gt 0) {
+    Write-Host "$failed example(s) failed during benchmarking." -ForegroundColor Red
+    exit 1
+}

@@ -1,4 +1,4 @@
-#!/bin/bash
+.\#!/bin/bash
 # Elba Installation Script for Unix/Linux/macOS
 
 set -e
@@ -10,7 +10,7 @@ echo ""
 # Check for Zig
 if ! command -v zig &> /dev/null; then
     echo "❌ Zig is not installed!"
-    echo "Please install Zig 0.15.2 or later from https://ziglang.org/download/"
+    echo "Please install Zig 0.17.1 from https://ziglang.org/download/"
     exit 1
 fi
 

@@ -59,12 +59,18 @@ pub const ValueType = enum {
 /// types as their enum tag plus one. Binary instructions pack the left and
 /// right operand types into the low two bytes of `operand3`.
 pub fn encodeValueType(value_type: ?ValueType) i64 {
-    return if (value_type) |typ| @as(i64, @intFromEnum(typ)) + 1 else 0;
+    return if (value_type) |typ| @as(i64, @backingInt(typ)) + 1 else 0;
 }
 
 pub fn decodeValueType(encoded: i64) ?ValueType {
     if (encoded <= 0 or encoded > 0xff) return null;
-    return std.meta.intToEnum(ValueType, @as(std.meta.Tag(ValueType), @intCast(encoded - 1))) catch null;
+    const enum_info = @typeInfo(ValueType).@"enum";
+    inline for (enum_info.field_values) |field_value| {
+        if (encoded - 1 == field_value) {
+            return @as(ValueType, @fromBackingInt(@intCast(@as(enum_info.tag_type, @intCast(field_value)))));
+        }
+    }
+    return null;
 }
 
 pub fn encodeBinaryTypes(left: ?ValueType, right: ?ValueType) i64 {
@@ -442,11 +448,15 @@ pub fn printProgram(program: Program, writer: anytype) !void {
 }
 
 /// Write IR program to a file
-pub fn writeProgramToFile(program: Program, file: std.fs.File, allocator: std.mem.Allocator) !void {
-    var buffer = try std.ArrayList(u8).initCapacity(allocator, 4096);
-    defer buffer.deinit(allocator);
-
-    const writer = buffer.writer(allocator);
+pub fn writeProgramToFile(
+    program: Program,
+    file: std.Io.File,
+    io: std.Io,
+    allocator: std.mem.Allocator,
+) !void {
+    var allocating_writer = try std.Io.Writer.Allocating.initCapacity(allocator, 4096);
+    defer allocating_writer.deinit();
+    const writer = &allocating_writer.writer;
 
     try writer.writeAll("=== Elba IR Program ===\n");
     try writer.print("Entry point: {s}\n", .{program.entry_point});
@@ -514,7 +524,8 @@ pub fn writeProgramToFile(program: Program, file: std.fs.File, allocator: std.me
     }
 
     // Write buffer to file
-    try file.writeAll(buffer.items);
+    var file_writer = file.writer(io, &.{});
+    try file_writer.interface.writeAll(allocating_writer.written());
 }
 // Simple test for IR builder basics
 test "IR builder basics" {

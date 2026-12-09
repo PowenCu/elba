@@ -13,12 +13,7 @@ const errno_function_name = switch (builtin.os.tag) {
 };
 
 // LLVM C API bindings
-const c = @cImport({
-    @cInclude("llvm-c/Core.h");
-    @cInclude("llvm-c/Target.h");
-    @cInclude("llvm-c/TargetMachine.h");
-    @cInclude("llvm-c/Analysis.h");
-});
+const c = @import("llvm_c");
 
 /// Error set for LLVM code generation
 pub const Error = error{
@@ -31,7 +26,7 @@ pub const Error = error{
     ObjectEmissionFailed,
     StackUnderflow, // New: stack operation on empty stack
     InvalidBasicBlock, // New: basic block lookup failed
-    SpillCapacityExceeded, // New: more live values across a join than spill slots
+    StackJoinDepthMismatch,
 };
 
 /// LLVM Code Generator - Compiles Elba IR to native machine code via LLVM
@@ -63,14 +58,11 @@ pub const LLVMCodeGen = struct {
     // Per-function spill slots. Every value that must survive a control-flow
     // join is stored here before the branch and reloaded after it, so no SSA
     // value is ever used outside the basic block that defines it.
-    spill_slots: [spill_slot_count]c.LLVMValueRef,
+    spill_slots: std.ArrayList(c.LLVMValueRef),
+    alloca_builder: c.LLVMBuilderRef,
+    current_entry_block: ?c.LLVMBasicBlockRef,
     // Incoming simulated-stack depth recorded for each join label.
     label_depths: std.AutoHashMap(i64, usize),
-
-    /// Number of spill slots available for values crossing control-flow joins.
-    /// The IR generator keeps expression stacks shallow; this bounds deep
-    /// nesting with a clear compile-time error instead of silent corruption.
-    const spill_slot_count = 64;
 
     const Self = @This();
 
@@ -81,11 +73,12 @@ pub const LLVMCodeGen = struct {
         _ = c.LLVMInitializeNativeAsmParser();
 
         const context = c.LLVMContextCreate();
-        const module_name_z = try allocator.dupeZ(u8, module_name);
+        const module_name_z = try allocator.dupeSentinel(u8, module_name, 0);
         defer allocator.free(module_name_z);
 
         const module = c.LLVMModuleCreateWithNameInContext(module_name_z.ptr, context);
         const builder = c.LLVMCreateBuilderInContext(context);
+        const alloca_builder = c.LLVMCreateBuilderInContext(context);
 
         // Create commonly used LLVM types
         const i64_type = c.LLVMInt64TypeInContext(context);
@@ -115,7 +108,9 @@ pub const LLVMCodeGen = struct {
             .variable_types = std.StringHashMap(c.LLVMTypeRef).init(allocator),
             .string_literals = std.StringHashMap(c.LLVMValueRef).init(allocator),
             .basic_blocks = std.StringHashMap(c.LLVMBasicBlockRef).init(allocator),
-            .spill_slots = [_]c.LLVMValueRef{null} ** spill_slot_count,
+            .spill_slots = try std.ArrayList(c.LLVMValueRef).initCapacity(allocator, 16),
+            .alloca_builder = alloca_builder,
+            .current_entry_block = null,
             .label_depths = std.AutoHashMap(i64, usize).init(allocator),
         };
     }
@@ -126,6 +121,7 @@ pub const LLVMCodeGen = struct {
         self.variables.deinit();
         self.variable_types.deinit();
         self.string_literals.deinit();
+        self.spill_slots.deinit(self.allocator);
 
         // Free basic_blocks keys before deinit
         var bb_iter = self.basic_blocks.keyIterator();
@@ -136,6 +132,7 @@ pub const LLVMCodeGen = struct {
         self.label_depths.deinit();
 
         c.LLVMDisposeBuilder(self.builder);
+        c.LLVMDisposeBuilder(self.alloca_builder);
         c.LLVMDisposeModule(self.module);
         c.LLVMContextDispose(self.context);
     }
@@ -382,18 +379,18 @@ pub const LLVMCodeGen = struct {
         c.LLVMPositionBuilderAtEnd(self.builder, tag_dispatch);
         const left_payload = c.LLVMBuildLoad2(self.builder, self.i64_type, left_payload_ptr, "left_payload");
         const right_payload = c.LLVMBuildLoad2(self.builder, self.i64_type, right_payload_ptr, "right_payload");
-        const is_float = c.LLVMBuildICmp(self.builder, c.LLVMIntEQ, left_tag, c.LLVMConstInt(self.i64_type, @intFromEnum(ir.ValueType.float), 0), "tag_is_float");
+        const is_float = c.LLVMBuildICmp(self.builder, c.LLVMIntEQ, left_tag, c.LLVMConstInt(self.i64_type, @backingInt(ir.ValueType.float), 0), "tag_is_float");
         const after_float_dispatch = c.LLVMAppendBasicBlockInContext(self.context, function, "after_float_dispatch");
         _ = c.LLVMBuildCondBr(self.builder, is_float, float_check, after_float_dispatch);
 
         c.LLVMPositionBuilderAtEnd(self.builder, after_float_dispatch);
-        const is_string = c.LLVMBuildICmp(self.builder, c.LLVMIntEQ, left_tag, c.LLVMConstInt(self.i64_type, @intFromEnum(ir.ValueType.string), 0), "tag_is_string");
+        const is_string = c.LLVMBuildICmp(self.builder, c.LLVMIntEQ, left_tag, c.LLVMConstInt(self.i64_type, @backingInt(ir.ValueType.string), 0), "tag_is_string");
         const after_string_dispatch = c.LLVMAppendBasicBlockInContext(self.context, function, "after_string_dispatch");
         _ = c.LLVMBuildCondBr(self.builder, is_string, string_check, after_string_dispatch);
 
         c.LLVMPositionBuilderAtEnd(self.builder, after_string_dispatch);
-        const is_optional = c.LLVMBuildICmp(self.builder, c.LLVMIntEQ, left_tag, c.LLVMConstInt(self.i64_type, @intFromEnum(ir.ValueType.optional), 0), "tag_is_optional");
-        const is_union = c.LLVMBuildICmp(self.builder, c.LLVMIntEQ, left_tag, c.LLVMConstInt(self.i64_type, @intFromEnum(ir.ValueType.union_type), 0), "tag_is_union");
+        const is_optional = c.LLVMBuildICmp(self.builder, c.LLVMIntEQ, left_tag, c.LLVMConstInt(self.i64_type, @backingInt(ir.ValueType.optional), 0), "tag_is_optional");
+        const is_union = c.LLVMBuildICmp(self.builder, c.LLVMIntEQ, left_tag, c.LLVMConstInt(self.i64_type, @backingInt(ir.ValueType.union_type), 0), "tag_is_union");
         _ = c.LLVMBuildCondBr(self.builder, c.LLVMBuildOr(self.builder, is_optional, is_union, "tag_is_nested"), nested_check, bits_check);
 
         c.LLVMPositionBuilderAtEnd(self.builder, float_check);
@@ -507,7 +504,7 @@ pub const LLVMCodeGen = struct {
         );
 
         // Convert function name to null-terminated string
-        const func_name_z = try self.allocator.dupeZ(u8, func.name);
+        const func_name_z = try self.allocator.dupeSentinel(u8, func.name, 0);
         defer self.allocator.free(func_name_z);
 
         const llvm_func = c.LLVMAddFunction(self.module, func_name_z.ptr, func_type);
@@ -520,6 +517,7 @@ pub const LLVMCodeGen = struct {
 
         // Reset function-local state
         self.stack.clearRetainingCapacity();
+        self.spill_slots.clearRetainingCapacity();
         self.variables.clearRetainingCapacity();
         self.variable_types.clearRetainingCapacity();
 
@@ -537,6 +535,7 @@ pub const LLVMCodeGen = struct {
             llvm_func,
             "entry",
         );
+        self.current_entry_block = entry_block;
 
         // Pre-scan to find all labels and create basic blocks
         var label_set = std.AutoHashMap(i64, void).init(self.allocator);
@@ -557,7 +556,7 @@ pub const LLVMCodeGen = struct {
             const label_name = try std.fmt.allocPrint(self.allocator, "L{d}", .{label_id.*});
             // Keep label_name for HashMap key - will be freed when basic_blocks is cleared
 
-            const label_name_z = try self.allocator.dupeZ(u8, label_name);
+            const label_name_z = try self.allocator.dupeSentinel(u8, label_name, 0);
             defer self.allocator.free(label_name_z);
 
             const block = c.LLVMAppendBasicBlockInContext(self.context, llvm_func, label_name_z.ptr);
@@ -566,17 +565,6 @@ pub const LLVMCodeGen = struct {
 
         // Position at entry and set up parameters
         c.LLVMPositionBuilderAtEnd(self.builder, entry_block);
-
-        // Allocate spill slots in the entry block. Entry-block allocas dominate
-        // every other block, so any value stored before a branch edge can be
-        // reloaded after it without violating SSA dominance.
-        for (0..spill_slot_count) |i| {
-            const slot_name = try std.fmt.allocPrint(self.allocator, "spill{d}", .{i});
-            defer self.allocator.free(slot_name);
-            const slot_name_z = try self.allocator.dupeZ(u8, slot_name);
-            defer self.allocator.free(slot_name_z);
-            self.spill_slots[i] = c.LLVMBuildAlloca(self.builder, self.i64_type, slot_name_z.ptr);
-        }
 
         // Allocate space for parameters (use actual parameter names from IR)
         for (0..func.param_count) |i| {
@@ -591,7 +579,7 @@ pub const LLVMCodeGen = struct {
             const needs_free = i >= func.param_names.len;
             defer if (needs_free) self.allocator.free(param_name);
 
-            const param_name_z = try self.allocator.dupeZ(u8, param_name);
+            const param_name_z = try self.allocator.dupeSentinel(u8, param_name, 0);
             defer self.allocator.free(param_name_z);
 
             const alloca = c.LLVMBuildAlloca(self.builder, self.i64_type, param_name_z.ptr);
@@ -609,7 +597,7 @@ pub const LLVMCodeGen = struct {
             const var_name = inst.string_data orelse continue;
             if (self.variables.contains(var_name)) continue;
 
-            const var_name_z = try self.allocator.dupeZ(u8, var_name);
+            const var_name_z = try self.allocator.dupeSentinel(u8, var_name, 0);
             defer self.allocator.free(var_name_z);
             const alloca = c.LLVMBuildAlloca(self.builder, self.i64_type, var_name_z.ptr);
             try self.variables.put(var_name, alloca);
@@ -636,30 +624,36 @@ pub const LLVMCodeGen = struct {
                     // Check if current block needs terminator before jumping to label
                     const current_block = c.LLVMGetInsertBlock(self.builder);
                     if (c.LLVMGetBasicBlockTerminator(current_block) == null) {
-                        // Spill the whole simulated stack before the fall-through
-                        // edge so the join can rebuild it.
                         try self.spillStack();
+                        try self.recordJoinDepth(@intCast(idx));
                         _ = c.LLVMBuildBr(self.builder, label_block);
+                    } else if (!self.label_depths.contains(@intCast(idx))) {
+                        // No emitted edge can reach this label. Keep dead IR
+                        // after returns/jumps from corrupting the simulated stack.
+                        c.LLVMPositionBuilderAtEnd(self.builder, label_block);
+                        _ = c.LLVMBuildUnreachable(self.builder);
+                        self.stack.clearRetainingCapacity();
                     }
+
+                    if (c.LLVMGetBasicBlockTerminator(label_block) != null) continue;
 
                     // Position builder at the label block
                     c.LLVMPositionBuilderAtEnd(self.builder, label_block);
                     current_label = @intCast(idx);
+                    self.stack.clearRetainingCapacity();
 
                     // Rebuild the simulated stack from spill slots. Every
                     // predecessor edge stored the same depth (enforced by
                     // recordJoinDepth), so the reload is well-defined.
-                    if (inst.op != .stack_reset) {
-                        const join_depth = self.label_depths.get(@intCast(idx)) orelse 0;
-                        for (0..join_depth) |slot_index| {
-                            const loaded = c.LLVMBuildLoad2(
-                                self.builder,
-                                self.i64_type,
-                                self.spill_slots[slot_index],
-                                "spill_load",
-                            );
-                            try self.stack.append(self.allocator, loaded);
-                        }
+                    const join_depth = self.label_depths.get(@intCast(idx)) orelse 0;
+                    for (0..join_depth) |slot_index| {
+                        const loaded = c.LLVMBuildLoad2(
+                            self.builder,
+                            self.i64_type,
+                            self.spill_slots.items[slot_index],
+                            "spill_load",
+                        );
+                        try self.stack.append(self.allocator, loaded);
                     }
                 }
             }
@@ -692,6 +686,7 @@ pub const LLVMCodeGen = struct {
         }
 
         self.current_function = null;
+        self.current_entry_block = null;
     }
 
     fn generateInstruction(self: *Self, inst: Instruction) !void {
@@ -822,10 +817,8 @@ pub const LLVMCodeGen = struct {
                     if (inst.op == .jump_if_false) "is_false" else "is_true",
                 );
 
-                // Both edges of a conditional branch must present the same
-                // stack depth at the join. The taken edge spills the remaining
-                // stack; the fall-through edge spills in the pre-scan below
-                // when the next instruction is that join's label.
+                // The taken edge spills the remaining stack here. The
+                // fall-through edge spills when its block reaches the join label.
                 try self.spillStack();
                 try self.recordJoinDepth(inst.operand1);
 
@@ -835,7 +828,7 @@ pub const LLVMCodeGen = struct {
                 // Create a "continue" block for fall-through
                 const continue_label = try std.fmt.allocPrint(self.allocator, "continue{d}", .{inst.operand1});
                 defer self.allocator.free(continue_label);
-                const continue_label_z = try self.allocator.dupeZ(u8, continue_label);
+                const continue_label_z = try self.allocator.dupeSentinel(u8, continue_label, 0);
                 defer self.allocator.free(continue_label_z);
 
                 const true_block = self.basic_blocks.get(true_label) orelse return error.InvalidBasicBlock;
@@ -1057,7 +1050,7 @@ pub const LLVMCodeGen = struct {
                 const tag_ptr = c.LLVMBuildGEP2(self.builder, self.i64_type, tagged_ptr, tag_index[0..].ptr, 1, "tag_ptr");
                 const payload_ptr = c.LLVMBuildGEP2(self.builder, self.i64_type, tagged_ptr, payload_index[0..].ptr, 1, "payload_ptr");
                 const descriptor_ptr = c.LLVMBuildGEP2(self.builder, self.i64_type, tagged_ptr, descriptor_index[0..].ptr, 1, "descriptor_ptr");
-                _ = c.LLVMBuildStore(self.builder, c.LLVMConstInt(self.i64_type, @intFromEnum(payload_type), 0), tag_ptr);
+                _ = c.LLVMBuildStore(self.builder, c.LLVMConstInt(self.i64_type, @backingInt(payload_type), 0), tag_ptr);
                 _ = c.LLVMBuildStore(self.builder, payload, payload_ptr);
                 _ = c.LLVMBuildStore(self.builder, c.LLVMBuildPtrToInt(self.builder, try self.createStringConstant(inst.string_data orelse "unknown"), self.i64_type, "descriptor_bits"), descriptor_ptr);
                 try self.stack.append(self.allocator, tagged_ptr);
@@ -1090,15 +1083,15 @@ pub const LLVMCodeGen = struct {
                 if (actual_type == .optional or actual_type == .union_type) {
                     const tagged_value = self.toI64(checked_value);
                     const target_tag: i64 = switch (inst.operand1) {
-                        1 => @intFromEnum(ir.ValueType.int),
-                        2 => @intFromEnum(ir.ValueType.float),
-                        3 => @intFromEnum(ir.ValueType.string),
-                        4 => @intFromEnum(ir.ValueType.bool),
-                        5 => @intFromEnum(ir.ValueType.struct_type),
-                        6 => @intFromEnum(ir.ValueType.array),
-                        7 => @intFromEnum(ir.ValueType.null_type),
-                        8 => @intFromEnum(ir.ValueType.optional),
-                        9 => @intFromEnum(ir.ValueType.union_type),
+                        1 => @backingInt(ir.ValueType.int),
+                        2 => @backingInt(ir.ValueType.float),
+                        3 => @backingInt(ir.ValueType.string),
+                        4 => @backingInt(ir.ValueType.bool),
+                        5 => @backingInt(ir.ValueType.struct_type),
+                        6 => @backingInt(ir.ValueType.array),
+                        7 => @backingInt(ir.ValueType.null_type),
+                        8 => @backingInt(ir.ValueType.optional),
+                        9 => @backingInt(ir.ValueType.union_type),
                         else => -1,
                     };
                     const type_check_function = self.functions.get("elba_tagged_is_type").?;
@@ -1129,17 +1122,38 @@ pub const LLVMCodeGen = struct {
     /// Store every simulated-stack value into spill slots. Called before any
     /// branch edge whose target may need the values after the join.
     fn spillStack(self: *Self) !void {
-        if (self.stack.items.len > spill_slot_count) {
-            return error.SpillCapacityExceeded;
-        }
+        try self.ensureSpillSlots(self.stack.items.len);
         for (self.stack.items, 0..) |value, i| {
-            _ = c.LLVMBuildStore(self.builder, self.toI64(value), self.spill_slots[i]);
+            _ = c.LLVMBuildStore(self.builder, self.toI64(value), self.spill_slots.items[i]);
+        }
+    }
+
+    fn ensureSpillSlots(self: *Self, count: usize) !void {
+        const entry_block = self.current_entry_block orelse return error.InvalidBasicBlock;
+        while (self.spill_slots.items.len < count) {
+            const index = self.spill_slots.items.len;
+            const slot_name = try std.fmt.allocPrint(self.allocator, "spill{d}", .{index});
+            defer self.allocator.free(slot_name);
+            const slot_name_z = try self.allocator.dupeSentinel(u8, slot_name, 0);
+            defer self.allocator.free(slot_name_z);
+
+            if (c.LLVMGetFirstInstruction(entry_block)) |first_instruction| {
+                c.LLVMPositionBuilderBefore(self.alloca_builder, first_instruction);
+            } else {
+                c.LLVMPositionBuilderAtEnd(self.alloca_builder, entry_block);
+            }
+            const slot = c.LLVMBuildAlloca(self.alloca_builder, self.i64_type, slot_name_z.ptr);
+            try self.spill_slots.append(self.allocator, slot);
         }
     }
 
     /// Record the simulated-stack depth an edge presents to a join label so
     /// the join reloads exactly that many values.
     fn recordJoinDepth(self: *Self, label: i64) !void {
+        if (self.label_depths.get(label)) |expected_depth| {
+            if (expected_depth != self.stack.items.len) return error.StackJoinDepthMismatch;
+            return;
+        }
         try self.label_depths.put(label, self.stack.items.len);
     }
 
@@ -1655,7 +1669,7 @@ pub const LLVMCodeGen = struct {
         var i: usize = @intCast(arg_count);
         while (i > 0) {
             i -= 1;
-            args[i] = self.toI64(self.stack.pop() orelse unreachable);
+            args[i] = self.toI64(self.stack.pop() orelse return error.StackUnderflow);
         }
 
         const result = c.LLVMBuildCall2(
@@ -1796,8 +1810,8 @@ pub const LLVMCodeGen = struct {
     }
 
     fn generateStrConcat(self: *Self) !void {
-        const str2 = self.toPtr(self.stack.pop() orelse unreachable);
-        const str1 = self.toPtr(self.stack.pop() orelse unreachable);
+        const str2 = self.toPtr(self.stack.pop() orelse return error.StackUnderflow);
+        const str1 = self.toPtr(self.stack.pop() orelse return error.StackUnderflow);
 
         // Get lengths
         const strlen_func = self.functions.get("strlen").?;
@@ -2298,7 +2312,7 @@ pub const LLVMCodeGen = struct {
         }
 
         // Create global string constant
-        const str_z = try self.allocator.dupeZ(u8, str);
+        const str_z = try self.allocator.dupeSentinel(u8, str, 0);
         defer self.allocator.free(str_z);
 
         const global = c.LLVMBuildGlobalStringPtr(self.builder, str_z.ptr, "str");
@@ -2326,7 +2340,7 @@ pub const LLVMCodeGen = struct {
 
     /// Write LLVM IR to a file
     pub fn emitLLVMIR(self: *const LLVMCodeGen, output_path: []const u8) !void {
-        const path_z = try self.allocator.dupeZ(u8, output_path);
+        const path_z = try self.allocator.dupeSentinel(u8, output_path, 0);
         defer self.allocator.free(path_z);
 
         var error_msg: [*c]u8 = undefined;
@@ -2339,7 +2353,7 @@ pub const LLVMCodeGen = struct {
 
     /// Compile to object file
     pub fn emitObjectFile(self: *const LLVMCodeGen, output_path: []const u8) !void {
-        const path_z = try self.allocator.dupeZ(u8, output_path);
+        const path_z = try self.allocator.dupeSentinel(u8, output_path, 0);
         defer self.allocator.free(path_z);
 
         // Get native target

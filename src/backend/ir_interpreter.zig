@@ -87,8 +87,9 @@ pub const Interpreter = struct {
         array_slice,
 
         fn fromName(name: []const u8) ?AdditionalBuiltin {
-            inline for (std.meta.fields(AdditionalBuiltin)) |field| {
-                if (std.mem.eql(u8, name, field.name)) return @enumFromInt(field.value);
+            const enum_info = @typeInfo(AdditionalBuiltin).@"enum";
+            inline for (enum_info.field_names, enum_info.field_values) |field_name, field_value| {
+                if (std.mem.eql(u8, name, field_name)) return @fromBackingInt(@intCast(field_value));
             }
             return null;
         }

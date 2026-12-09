@@ -1,6 +1,6 @@
 # Development Guide for Elba Contributors
 
-This guide provides an overview of the Elba codebase structure and how to contribute improvements.
+This guide covers the Elba codebase structure and the build and test workflow.
 
 ## Project Structure
 
@@ -52,7 +52,7 @@ IR Optimizer (ir_optimizer.zig)  [Optional]
     ├→ AST Interpreter (interpreter.zig)
     ├→ IR Interpreter (ir_interpreter.zig)
     ├→ C Code Generator (c_codegen.zig) → C Code → Compiler → Binary
-    └→ LLVM Codegen (llvm_codegen.zig) → LLVM IR → llc → Binary
+    └→ LLVM Codegen (llvm_codegen.zig) → LLVM object file → GCC/Clang linker → Binary
 ```
 
 ## Building and Running
@@ -79,75 +79,37 @@ zig build
 
 ## Testing
 
-```bash
+```powershell
 # Run all tests
-powershell -ExecutionPolicy Bypass -File "run_tests.ps1"
+pwsh -File ./run_tests.ps1
 
 # Run lexer and parser unit tests without linking LLVM
 zig build test-frontend
 
 # Verify successful examples and expected failures across every backend
-powershell -ExecutionPolicy Bypass -File "verify_examples.ps1"
-powershell -ExecutionPolicy Bypass -File "verify_failures.ps1"
+pwsh -File ./verify_examples.ps1
+pwsh -File ./verify_failures.ps1
 
 # Run tests with verbose output
-powershell -ExecutionPolicy Bypass -File "run_tests.ps1" -Verbose
+pwsh -File ./run_tests.ps1 -Verbose
 
 # Benchmark examples
-powershell -ExecutionPolicy Bypass -File "benchmark_examples.ps1"
+pwsh -File ./benchmark_examples.ps1
 ```
 
-## Key Data Structures
+## Source Release Checklist
 
-### Type System (`frontend/ast.zig`)
-
-```zig
-pub const Type = union(enum) {
-    int,                          // i64
-    float,                        // f64
-    string,                       // str
-    bool,
-    unit,
-    unknown,
-    user_type: []const u8,
-    generic_param: []const u8,
-    generic_instance: struct {
-        base_type: []const u8,
-        type_args: []Type,
-    },
-    array: *Type,
-    optional: *Type,
-    union_type: []Type,
-};
-```
-
-### Abstract Syntax Tree (`frontend/ast.zig`)
-
-```zig
-pub const Stmt = union(enum) {
-    const_decl: struct { name: []const u8, type_annotation: ?Type, value: *Expr },
-    let_decl: struct { name: []const u8, type_annotation: ?Type, value: *Expr },
-    fn_decl: struct { name: []const u8, parameters: []Parameter, body: *Expr, ... },
-    struct_decl: struct { name: []const u8, fields: []FieldDecl, methods: []MethodDecl },
-    return_stmt: *Expr,
-    break_stmt: void,
-    continue_stmt: void,
-    expr_stmt: *Expr,
-    // ... more statement types
-};
-```
-
-### Intermediate Representation (`backend/ir.zig`)
-
-```zig
-pub const Instruction = struct {
-    op: Opcode,           // Operation type
-    operand1: i64,        // First operand
-    operand2: i64,        // Second operand
-    operand3: i64,        // Third operand
-    string_data: ?[]const u8,  // For string/variable names
-};
-```
+1. Set the same semantic version in `VERSION` and `build.zig.zon`.
+2. Move the completed `CHANGELOG.md` entries from `[Unreleased]` under a dated
+   version heading, then leave a fresh `[Unreleased]` section.
+3. Run `zig build`, `zig build test-frontend`, `zig build test`,
+   `run_tests.ps1`, `verify_examples.ps1`, and `verify_failures.ps1` on Windows
+   and Linux.
+4. Create and push a `vX.Y.Z` tag matching `VERSION`. CI checks the version/tag
+   match and validates both platforms before publication.
+5. After CI passes, publish the GitHub release from that tag. Until runtime
+   dependencies are packaged and validated, publish source archives rather than
+   claiming the build output is a self-contained binary release.
 
 ## Common Patterns
 
@@ -161,50 +123,11 @@ pub const Instruction = struct {
 6. **Backends**: Add to C codegen, LLVM codegen, etc.
 7. **Tests**: Add test files in `tests/`
 
-### Memory Management
-
-Elba uses arena allocators for most allocations:
-
-```zig
-var gpa = std.heap.GeneralPurposeAllocator(.{}){};
-defer _ = gpa.deinit();
-const allocator = gpa.allocator();
-
-// Use allocator for all allocations
-const my_data = try allocator.alloc(u8, 1024);
-defer allocator.free(my_data);
-```
-
-### Error Handling
-
-Use Zig's error handling:
-
-```zig
-pub fn parseFile(path: []const u8) ![]Stmt {
-    const file = try std.fs.cwd().openFile(path, .{});
-    defer file.close();
-    
-    const source = try file.readToEndAlloc(allocator, 1024 * 1024);
-    defer allocator.free(source);
-    
-    // Parse...
-}
-```
-
-## Code Style Guidelines
-
-1. **Naming**: Use snake_case for variables/functions, PascalCase for types
-2. **Comments**: Add docstrings to public functions using `///`
-3. **Error Handling**: Always use Zig's error sets, not panics
-4. **Memory**: Use defer for cleanup, track allocations carefully
-5. **Testing**: Create test files for new features in `tests/`
-
 ## Performance Considerations
 
-- **IR Interpreter**: 5x faster than AST interpreter
-- **LLVM Backend**: 100x faster than AST interpreter
+- **IR Interpreter and LLVM Backend**: Performance depends on workload; no verified relative speedup is published.
 - **Optimization**: Use `-O` flag to enable IR optimizations
-- **Benchmarking**: Use `benchmark_examples.ps1` to measure improvements
+- **Benchmarking**: `benchmark_examples.ps1` measures the default interpreter; it is not a backend comparison.
 
 ## Debugging Tips
 
@@ -222,24 +145,12 @@ pub fn parseFile(path: []const u8) ![]Stmt {
 ./zig-out/bin/elba --verbose program.elba
 ```
 
-## Known Issues and Limitations
+## Current Limitations
 
-1. **Runtime Memory**: Interpreters own evaluated values; native generated programs currently use process-lifetime allocation tracking rather than tracing garbage collection
-2. **Error Handling**: No try-catch or Result types yet
-3. **Module System**: Simple file-based imports, no namespacing
-4. **Generic Constraints**: No trait bounds for generic types
-5. **LLVM Backend**: Complex control-flow joins and aggregate/generic runtime type metadata remain partial
-
-See `IMPROVEMENTS.md` for a detailed analysis of areas for improvement.
+See [LANGUAGE_STATUS.md](LANGUAGE_STATUS.md) for verified language and backend
+support. Native programs currently use process-lifetime ownership; long-lived
+embedding and tracing collection are not supported.
 
 ## Contributing
 
-When making improvements:
-
-1. Test thoroughly (`run_tests.ps1`)
-2. Benchmark if applicable (`benchmark_examples.ps1`)
-3. Verify no regressions (all examples still work)
-4. Update documentation if needed
-5. Keep commits focused and well-documented
-
-Happy contributing!
+See [CONTRIBUTING.md](CONTRIBUTING.md) for contribution and pull request guidance.

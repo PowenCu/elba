@@ -57,10 +57,7 @@ pub const Options = struct {
     }
 };
 
-pub fn parseArgs(allocator: std.mem.Allocator) !Options {
-    const args = try std.process.argsAlloc(allocator);
-    defer std.process.argsFree(allocator, args);
-
+pub fn parseArgs(allocator: std.mem.Allocator, args: []const [:0]const u8) !Options {
     var options = Options.init(allocator);
 
     if (args.len < 2) {
@@ -195,9 +192,10 @@ pub fn printHelp() void {
 }
 
 pub fn printVersion() void {
+    const version = @import("build_options").version;
     const version_text =
         \\Elba Programming Language
-        \\Version: 0.1.0
+        \\Version: {s}
         \\Build: Development
         \\
         \\A statically-typed programming language with:
@@ -207,7 +205,7 @@ pub fn printVersion() void {
         \\  - REPL mode
         \\
     ;
-    std.debug.print("{s}", .{version_text});
+    std.debug.print(version_text, .{version});
 }
 
 pub fn printBanner() void {

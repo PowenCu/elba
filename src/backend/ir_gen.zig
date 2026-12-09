@@ -396,17 +396,14 @@ pub const IrGenerator = struct {
                 if (context.typ != .array) break :blk null;
                 break :blk resolvedTopLevelType(context.typ.array.*, context.params, context.args);
             } else null,
-            .fn_call => |call| if (self.function_return_types.get(call.name)) |typ|
-                blk: {
-                    const resolved = resolvedTopLevelType(
-                        typ,
-                        self.function_type_params.get(call.name) orelse &.{},
-                        call.type_args,
-                    );
-                    break :blk if (resolved == .array) resolved.array.* else null;
-                }
-            else
-                null,
+            .fn_call => |call| if (self.function_return_types.get(call.name)) |typ| blk: {
+                const resolved = resolvedTopLevelType(
+                    typ,
+                    self.function_type_params.get(call.name) orelse &.{},
+                    call.type_args,
+                );
+                break :blk if (resolved == .array) resolved.array.* else null;
+            } else null,
             else => null,
         };
     }
@@ -1019,7 +1016,7 @@ pub const IrGenerator = struct {
             .name = name,
             .param_count = parameters.len,
             .param_names = param_names,
-            .local_count = countLocalVariables(func_instructions, param_names),
+            .local_count = try countLocalVariables(self.allocator, func_instructions, param_names),
             .instructions = func_instructions,
             .type_params = type_params,
             .is_generic = type_params.len > 0,
@@ -1030,8 +1027,12 @@ pub const IrGenerator = struct {
     }
 
     /// Count unique local variables in function body by analyzing store_var instructions
-    fn countLocalVariables(instructions: []const ir.Instruction, param_names: []const []const u8) usize {
-        var locals = std.StringHashMap(void).init(std.heap.page_allocator);
+    fn countLocalVariables(
+        allocator: std.mem.Allocator,
+        instructions: []const ir.Instruction,
+        param_names: []const []const u8,
+    ) !usize {
+        var locals = std.StringHashMap(void).init(allocator);
         defer locals.deinit();
 
         for (instructions) |inst| {
@@ -1046,7 +1047,7 @@ pub const IrGenerator = struct {
                         }
                     }
                     if (!is_param) {
-                        locals.put(var_name, {}) catch {};
+                        try locals.put(var_name, {});
                     }
                 }
             }

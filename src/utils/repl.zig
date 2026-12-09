@@ -39,7 +39,7 @@ pub fn printValue(value: Value) void {
     }
 }
 
-pub fn run(allocator: std.mem.Allocator) !void {
+pub fn run(allocator: std.mem.Allocator, io: std.Io) !void {
     cli.printBanner();
 
     // Arena allocator for AST
@@ -64,20 +64,23 @@ pub fn run(allocator: std.mem.Allocator) !void {
     // Register builtin function signatures
     try typechecker.registerBuiltins(&type_env);
 
-    const stdin = std.fs.File.stdin();
-    const stdout = std.fs.File.stdout();
+    const stdin = std.Io.File.stdin();
+    const stdout = std.Io.File.stdout();
 
     var line_buffer: [4096]u8 = undefined;
+    var stdin_buffer: [4096]u8 = undefined;
+    var stdin_reader = stdin.reader(io, &stdin_buffer);
+    var stdout_writer = stdout.writer(io, &.{});
     var line_num: usize = 1;
 
     while (true) {
         // Print prompt
         var prompt_buffer: [32]u8 = undefined;
         const prompt = std.fmt.bufPrint(&prompt_buffer, "elba:{d}> ", .{line_num}) catch "elba> ";
-        try stdout.writeAll(prompt);
+        try stdout_writer.interface.writeAll(prompt);
 
         // Read input
-        const bytes_read = try stdin.read(&line_buffer);
+        const bytes_read = try stdin_reader.interface.readSliceShort(&line_buffer);
         if (bytes_read == 0) break; // EOF
 
         const input = line_buffer[0..bytes_read];
@@ -99,7 +102,7 @@ pub fn run(allocator: std.mem.Allocator) !void {
             },
             .clear => {
                 // ANSI escape code to clear screen
-                try stdout.writeAll("\x1B[2J\x1B[H");
+                try stdout_writer.interface.writeAll("\x1B[2J\x1B[H");
                 cli.printBanner();
                 continue;
             },

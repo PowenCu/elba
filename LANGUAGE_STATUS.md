@@ -25,7 +25,7 @@ The full AST test corpus also has matching IR-interpreter output. Native C/LLVM 
 - Generic code uses type erasure in IR/native code. Concrete call-site scalar and array results retain their representation, but tagged optional/union values constructed inside generic function bodies do not yet carry a monomorphized payload descriptor.
 - Typed IR metadata preserves scalar arithmetic and call representations through literals, locals, parameters, generic call-site results, struct fields, array indexing, and tagged optional/union boundaries.
 - All registered builtins have AST, IR, C, and LLVM lowering. Output is intentionally limited to `int`, `float`, `str`, and `bool`; aggregate pretty-printing is interpreter-only and not part of the typed language surface.
-- LLVM lowering still uses a simple value-stack model across branches. Complex control-flow programs outside the parity examples can require additional SSA join handling to avoid dominance errors.
+- LLVM control-flow joins spill live simulated-stack values through entry-block slots and require consistent stack depths on incoming edges. The parity corpus covers nested value branches, early returns, and loop-containing argument expressions; less common CFG shapes still need dedicated coverage.
 - First-class functions, closures, async behavior, and exception-style error propagation are not language features yet.
 
 ## Verification
@@ -44,4 +44,4 @@ powershell -ExecutionPolicy Bypass -File .\verify_examples.ps1
 powershell -ExecutionPolicy Bypass -File .\verify_failures.ps1
 ```
 
-Elba currently targets Zig 0.15.2. Newer Zig versions may require build-system migration before the compiler itself can be tested.
+Elba currently targets Zig 0.17.1.

@@ -1,0 +1,51 @@
+fn combine_three(a: int, b: int, c: int) -> int {
+    a * 100 + b * 10 + c
+}
+
+fn looped_argument(limit: int) -> int {
+    let index: int = 0;
+    combine_three(2, {
+        while (index < limit) {
+            index = index + 1;
+        }
+        index
+    }, if (limit > 0) { 3 } else { 4 })
+}
+
+fn nested_branches(outer: bool, inner: bool) -> int {
+    if (outer) {
+        if (inner) { 11 } else { 12 }
+    } else {
+        if (inner) { 21 } else { 22 }
+    }
+}
+
+fn return_from_branch(value: int) -> int {
+    if (value == 0) {
+        return 30;
+    }
+    if (value < 0) {
+        return 40;
+    }
+    value
+}
+
+fn return_before_loop(limit: int) -> int {
+    return 99;
+    let index: int = 0;
+    combine_three(2, {
+        while (index < limit) {
+            index = index + 1;
+        }
+        index
+    }, 4)
+}
+
+println(int_to_str(looped_argument(3)));
+println(int_to_str(looped_argument(0)));
+println(int_to_str(nested_branches(true, false)));
+println(int_to_str(nested_branches(false, true)));
+println(int_to_str(return_from_branch(0)));
+println(int_to_str(return_from_branch(-1)));
+println(int_to_str(return_from_branch(5)));
+println(int_to_str(return_before_loop(3)));

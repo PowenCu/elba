@@ -10,7 +10,7 @@ try {
     Write-Host "✓ Zig found: $zigVersion" -ForegroundColor Green
 } catch {
     Write-Host "❌ Zig is not installed!" -ForegroundColor Red
-    Write-Host "Please install Zig 0.15.2 or later from https://ziglang.org/download/" -ForegroundColor Yellow
+    Write-Host "Please install Zig 0.17.1 from https://ziglang.org/download/" -ForegroundColor Yellow
     exit 1
 }
 

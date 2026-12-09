@@ -7,7 +7,8 @@ param(
 )
 
 $ErrorActionPreference = "Stop"
-$elbaExe = Join-Path $PSScriptRoot "zig-out\bin\elba.exe"
+$exeSuffix = if ($env:OS -eq "Windows_NT") { ".exe" } else { "" }
+$elbaExe = Join-Path $PSScriptRoot "zig-out/bin/elba$exeSuffix"
 $testsDir = Join-Path $PSScriptRoot "tests"
 
 if (!(Test-Path -LiteralPath $elbaExe)) {
@@ -49,6 +50,13 @@ function Show-FailureOutput {
     }
 }
 
+$startup = Invoke-Captured $elbaExe @("--version")
+if ($startup.ExitCode -ne 0) {
+    Write-Host "Elba executable failed to start (exit code $($startup.ExitCode)). Rebuild with 'zig build' and check LLVM runtime libraries." -ForegroundColor Red
+    $startup.Output | ForEach-Object { Write-Host "  $_" -ForegroundColor DarkGray }
+    exit 1
+}
+
 $failed = 0
 $verified = 0
 
@@ -76,7 +84,7 @@ try {
         $cBase = Join-Path $workDir ($fixture.BaseName + "-c")
         $cCompile = Invoke-Captured $elbaExe @("--compile", "--compile-c", "--no-bindings", "-o", $cBase, $fixture.FullName)
         if ($cCompile.ExitCode -eq 0) {
-            $cExe = $cBase + ".exe"
+            $cExe = $cBase + $exeSuffix
             if (!(Test-Path -LiteralPath $cExe)) {
                 Write-Host " C executable missing" -ForegroundColor Red
                 $failed++
@@ -96,7 +104,7 @@ try {
         $llvmBase = Join-Path $workDir ($fixture.BaseName + "-llvm")
         $llvmCompile = Invoke-Captured $elbaExe @("--compile", "--compile-llvm", "--no-bindings", "-o", $llvmBase, $fixture.FullName)
         if ($llvmCompile.ExitCode -eq 0) {
-            $llvmExe = $llvmBase + ".exe"
+            $llvmExe = $llvmBase + $exeSuffix
             if (!(Test-Path -LiteralPath $llvmExe)) {
                 Write-Host " LLVM executable missing" -ForegroundColor Red
                 $failed++

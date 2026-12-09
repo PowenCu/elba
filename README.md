@@ -1,18 +1,18 @@
-﻿# 🚀 Elba Programming Language
+# 🚀 Elba Programming Language
 
 <div align="center">
 
 **A modern, statically-typed programming language with multiple compilation backends**
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
-[![Zig](https://img.shields.io/badge/Zig-0.15.2-orange.svg)](https://ziglang.org/)
+[![Zig](https://img.shields.io/badge/Zig-0.17.1-orange.svg)](https://ziglang.org/)
 [![Status](https://img.shields.io/badge/Status-Alpha-yellow.svg)]()
 
 [Features](#-features) •
 [Installation](#-installation) •
-[Quick Start](#-quick-start) •
-[Examples](#-examples) •
-[Contributing](#-contributing)
+[Quick Test](#quick-test) •
+[Examples](examples/) •
+[Documentation](#documentation)
 
 </div>
 
@@ -29,7 +29,7 @@ Elba is a statically-typed programming language designed for clarity, performanc
 - 🧩 **Generics** - Write reusable, type-safe code
 - 🛡️ **Explicit Optional Values** - Optional and union types make nullable state visible in signatures
 - 🔧 **Modern Tooling** - Interactive REPL, error reporting, benchmarks
-- 📦 **Module System** - Organize code effectively
+- 📦 **Module System** - Organize code with file-based imports
 
 ## ✨ Features
 
@@ -48,12 +48,13 @@ Elba is a statically-typed programming language designed for clarity, performanc
 ### Compiler & Tooling
 - 🚀 **Multiple Execution Backends**
   - AST Interpreter (instant execution)
-  - IR Interpreter (5x faster)
-  - C Code Generator (50x faster)
-  - **LLVM Backend (100x faster)** ⚡
-    - Full control flow support (if-else, while loops)
+  - IR Interpreter
+  - C Code Generator
+  - **LLVM Backend** ⚡
+    - Control-flow constructs including if/else and loops
     - Native machine code generation
     - Optimized binary output
+    - Current backend coverage and limitations: [LANGUAGE_STATUS.md](LANGUAGE_STATUS.md)
   
 - 🛠️ **Developer Tools**
   - Interactive REPL with history
@@ -69,9 +70,11 @@ Elba is a statically-typed programming language designed for clarity, performanc
 ## 🚀 Installation
 
 ### Prerequisites
-- **Zig 0.15.2** or later ([Download](https://ziglang.org/download/))
+- **Zig 0.17.1** ([Download](https://ziglang.org/download/))
 - **LLVM 22** for the currently linked compiler backend
-- (Optional) **GCC or Clang** for C code compilation
+- **GCC or Clang** to build native executables through the C or LLVM backends
+  (not required for interpreter-only use)
+- **PowerShell 7 (`pwsh`)** to run the cross-platform test scripts
 
 ### Building from Source
 
@@ -83,13 +86,22 @@ cd elba
 # Build the compiler
 zig build
 
+# LLVM_ROOT, LLVM roots on PATH, and common install locations are detected automatically.
+# If discovery does not find your LLVM installation:
+zig build -Dllvm-include-dir=/path/to/llvm/include -Dllvm-lib-dir=/path/to/llvm/lib
+
 # Verify installation
 ./zig-out/bin/elba --version
 ```
 
+LLVM 22 development headers and libraries are required. On Windows, `zig build`
+installs the LLVM runtime DLLs alongside `elba.exe` so the built compiler and test
+scripts can run without a separate `PATH` change. If a custom LLVM distribution
+uses additional runtime DLLs, keep its `bin` directory on `PATH`.
+
 ### Quick Test
 
-```bash
+```powershell
 # Run an example
 ./zig-out/bin/elba examples/hello_world.elba
 
@@ -97,37 +109,22 @@ zig build
 ./zig-out/bin/elba repl
 
 # Run the test suite
-powershell -ExecutionPolicy Bypass -File "run_tests.ps1"
+pwsh -File ./run_tests.ps1
 
 # Check exact AST, IR, C, and LLVM output parity
-powershell -ExecutionPolicy Bypass -File "verify_examples.ps1"
+pwsh -File ./verify_examples.ps1
 
 # Check expected failures across every backend
-powershell -ExecutionPolicy Bypass -File "verify_failures.ps1"
+pwsh -File ./verify_failures.ps1
 ```
 
-## 🔧 Developer Tools
+## Documentation
 
-**New in this release:**
-
-- **Test Runner** (`run_tests.ps1`) - Automated test suite with reporting
-- **Backend Parity Runner** (`verify_examples.ps1`) - Exact example-output comparison across AST, IR, C, and LLVM
-- **Failure Parity Runner** (`verify_failures.ps1`) - Expected compile/runtime failure checks across AST, IR, C, and LLVM
-- **Benchmark Tool** (`benchmark_examples.ps1`) - Performance measurement
-- **Development Guide** (`DEVELOPMENT.md`) - Architecture and contribution guide
-- **Language Status** (`LANGUAGE_STATUS.md`) - Verified features and explicitly tracked implementation gaps
-- **Improvements Document** (`IMPROVEMENTS.md`) - Recent enhancements and roadmap
-
-## 📊 Quick Start
-
-See full documentation in [CONTRIBUTING.md](CONTRIBUTING.md) and examples in the `examples/` directory.
-`examples/aggregate_floats.elba` is the focused reference for float arrays, struct fields, methods, and generic scalar/array results across every backend.
-`examples/checked_arithmetic.elba` covers exact integer power and signed endpoint behavior.
-`examples/tagged_values.elba` covers zero-bit optional payloads, union type identity, and aggregate payload equality.
-`examples/optional_operations.elba` demonstrates explicit `value!` unwrap and lazy `value ?? fallback` coalescing.
-`examples/match_expr.elba` covers signed numeric patterns, dynamic string matching, and exhaustive boolean and full-domain integer matches.
-`examples/contextual_arrays.elba` demonstrates empty and nested array literals in every expected-type position.
-The array and struct examples include recursive structural equality across independently allocated values; `arrays.elba` also demonstrates nested contextual empty arrays.
+- [Language reference](ELBA.md) — grammar, built-ins, and language semantics
+- [Language status](LANGUAGE_STATUS.md) — verified backend support and known gaps
+- [Development guide](DEVELOPMENT.md) — architecture, build, and test workflows
+- [Contributing guide](CONTRIBUTING.md) — contribution and pull request process
+- [Changelog](CHANGELOG.md) — project history
 
 ## 📜 License
 
