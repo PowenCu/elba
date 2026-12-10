@@ -11,6 +11,13 @@ pub const BuiltinFn = *const fn (allocator: std.mem.Allocator, args: []Value) er
 pub const FnValue = struct {
     parameters: []Stmt.Parameter,
     body: *Expr,
+    captures: []const CapturedValue = &.{},
+    is_async: bool = false,
+};
+
+pub const CapturedValue = struct {
+    name: []const u8,
+    value: Value,
 };
 
 pub const GenericFnTemplate = struct {
@@ -88,6 +95,10 @@ pub const Environment = struct {
     pub fn deinit(self: *Environment) void {
         self.bindings.deinit();
         self.binding_order.deinit(self.allocator);
+        var function_iter = self.functions.valueIterator();
+        while (function_iter.next()) |function| {
+            if (function.captures.len > 0) self.allocator.free(function.captures);
+        }
         self.functions.deinit();
         self.builtins.deinit();
         self.generic_functions.deinit();
@@ -148,7 +159,31 @@ pub const Environment = struct {
     }
 
     pub fn setFn(self: *Environment, name: []const u8, fn_value: FnValue) !void {
+        if (self.functions.fetchRemove(name)) |previous| {
+            if (previous.value.captures.len > 0) self.allocator.free(previous.value.captures);
+        }
         try self.functions.put(name, fn_value);
+    }
+
+    fn captureVisibleValues(self: *Environment) ![]const CapturedValue {
+        var captures = try std.ArrayList(CapturedValue).initCapacity(self.allocator, self.bindings.count());
+        errdefer captures.deinit(self.allocator);
+        var seen = std.StringHashMap(void).init(self.allocator);
+        defer seen.deinit();
+
+        var scope: ?*Environment = self;
+        while (scope) |current| : (scope = current.parent) {
+            var bindings = current.bindings.iterator();
+            while (bindings.next()) |entry| {
+                if (seen.contains(entry.key_ptr.*)) continue;
+                try seen.put(entry.key_ptr.*, {});
+                try captures.append(self.allocator, .{
+                    .name = entry.key_ptr.*,
+                    .value = entry.value_ptr.*,
+                });
+            }
+        }
+        return try captures.toOwnedSlice(self.allocator);
     }
 
     pub fn getFn(self: *Environment, name: []const u8) ?FnValue {
@@ -224,9 +259,13 @@ pub fn evalStmt(stmt: *const Stmt, env: *Environment) error{ UndefinedVariable, 
                     .body = decl.body,
                 });
             } else {
+                const captures = try env.captureVisibleValues();
+                errdefer if (captures.len > 0) env.allocator.free(captures);
                 try env.setFn(decl.name, .{
                     .parameters = decl.parameters,
                     .body = decl.body,
+                    .captures = captures,
+                    .is_async = decl.is_async,
                 });
             }
         },
@@ -278,6 +317,9 @@ pub fn evalExpr(expr: *const Expr, env: *Environment) error{ UndefinedVariable, 
             if (env.get(name)) |val| {
                 return val;
             }
+            if (env.getFn(name) != null) {
+                return .{ .function_ref = name };
+            }
             std.debug.print("Undefined variable: {s}\n", .{name});
             return error.UndefinedVariable;
         },
@@ -304,6 +346,41 @@ pub fn evalExpr(expr: *const Expr, env: *Environment) error{ UndefinedVariable, 
                 return error.TypeError;
             }
             return value;
+        },
+        .optional_propagate => |optional_expr| {
+            const value = try evalExpr(optional_expr, env);
+            if (value == .null_value) {
+                try env.setReturnValue(value);
+                return error.EarlyReturn;
+            }
+            if (value == .result_err) {
+                try env.setReturnValue(value);
+                return error.EarlyReturn;
+            }
+            if (value == .result_ok) {
+                return value.result_ok.*;
+            }
+            return value;
+        },
+        .result_ok => |payload_expr| {
+            const payload = try evalExpr(payload_expr, env);
+            const boxed = try env.allocator.create(Value);
+            boxed.* = payload;
+            return Value{ .result_ok = boxed };
+        },
+        .result_err => |payload_expr| {
+            const payload = try evalExpr(payload_expr, env);
+            const boxed = try env.allocator.create(Value);
+            boxed.* = payload;
+            return Value{ .result_err = boxed };
+        },
+        .await_expr => |future_expr| {
+            const value = try evalExpr(future_expr, env);
+            if (value == .future) {
+                return value.future.*;
+            }
+            std.debug.print("Runtime error: 'await' requires a Future value\n", .{});
+            return error.TypeError;
         },
         .optional_coalesce => |coalesce| {
             const value = try evalExpr(coalesce.optional, env);
@@ -561,6 +638,10 @@ pub fn evalExpr(expr: *const Expr, env: *Environment) error{ UndefinedVariable, 
                     // Bind pattern variables if needed
                     if (arm.pattern == .variable) {
                         try scoped_env.setLocal(arm.pattern.variable, match_value);
+                    } else if (arm.pattern == .type_pattern) {
+                        if (arm.pattern.type_pattern.binding) |name| {
+                            try scoped_env.setLocal(name, match_value);
+                        }
                     }
 
                     return try evalExpr(arm.body, &scoped_env);
@@ -616,8 +697,13 @@ pub fn evalExpr(expr: *const Expr, env: *Environment) error{ UndefinedVariable, 
             return Value{ .unit = {} };
         },
         .fn_call => |call| {
+            const function_name = if (env.get(call.name)) |callee| switch (callee) {
+                .function_ref => |name| name,
+                else => call.name,
+            } else call.name;
+
             // Check for builtin functions first
-            if (env.getBuiltin(call.name)) |builtin| {
+            if (env.getBuiltin(function_name)) |builtin| {
                 // Evaluate arguments
                 var args = try std.ArrayList(Value).initCapacity(env.allocator, call.arguments.len);
                 defer args.deinit(env.allocator);
@@ -634,12 +720,12 @@ pub fn evalExpr(expr: *const Expr, env: *Environment) error{ UndefinedVariable, 
             // by looking them up in either functions or generic_functions
 
             // Try regular function first
-            var fn_value_opt = env.getFn(call.name);
+            var fn_value_opt = env.getFn(function_name);
             var is_generic = false;
 
             // If not found, try generic function template
             if (fn_value_opt == null and call.type_args.len > 0) {
-                if (env.generic_functions.get(call.name)) |template| {
+                if (env.generic_functions.get(function_name)) |template| {
                     // For execution, we treat generic functions as regular functions
                     // Type substitution was already done at type-check time
                     fn_value_opt = FnValue{
@@ -651,13 +737,17 @@ pub fn evalExpr(expr: *const Expr, env: *Environment) error{ UndefinedVariable, 
             }
 
             const fn_value = fn_value_opt orelse {
-                std.debug.print("Runtime error: Undefined function '{s}'\n", .{call.name});
+                std.debug.print("Runtime error: Undefined function '{s}'\n", .{function_name});
                 return error.UndefinedVariable;
             };
 
             // Create new environment for function execution
             var fn_env = Environment.initFunctionScoped(env.allocator, env);
             defer fn_env.deinit();
+
+            for (fn_value.captures) |capture| {
+                try fn_env.setLocal(capture.name, capture.value);
+            }
 
             // Bind parameters to arguments
             for (fn_value.parameters, 0..) |param, i| {
@@ -666,15 +756,19 @@ pub fn evalExpr(expr: *const Expr, env: *Environment) error{ UndefinedVariable, 
             }
 
             // Execute function body - catch early return
-            if (evalExpr(fn_value.body, &fn_env)) |result| {
-                return result;
-            } else |err| {
+            const result = if (evalExpr(fn_value.body, &fn_env)) |value| value else |err| {
                 if (err == error.EarlyReturn) {
                     return fn_env.return_value orelse Value{ .unit = {} };
                 } else {
                     return err;
                 }
+            };
+            if (fn_value.is_async) {
+                const boxed = try env.allocator.create(Value);
+                boxed.* = result;
+                return Value{ .future = boxed };
             }
+            return result;
         },
         .struct_init => |init| {
             // Generic structs: Type checking already validated types and fields,
@@ -864,6 +958,10 @@ fn valuesEqual(left: Value, right: Value) bool {
         .bool => |value| right == .bool and value == right.bool,
         .unit => right == .unit,
         .null_value => right == .null_value,
+        .function_ref => |name| right == .function_ref and std.mem.eql(u8, name, right.function_ref),
+        .result_ok => |payload| right == .result_ok and valuesEqual(payload.*, right.result_ok.*),
+        .result_err => |payload| right == .result_err and valuesEqual(payload.*, right.result_err.*),
+        .future => |payload| right == .future and valuesEqual(payload.*, right.future.*),
         .array => |array_value| blk: {
             if (right != .array or array_value.elements.len != right.array.elements.len) break :blk false;
             for (array_value.elements, right.array.elements) |left_item, right_item| {
@@ -900,6 +998,7 @@ fn matchPattern(pattern: Expr.Pattern, value: Value) !bool {
     switch (pattern) {
         .wildcard => return true, // _ matches everything
         .variable => return true, // Variable binding matches everything
+        .type_pattern => |type_pattern| return valueMatchesType(value, type_pattern.typ),
         .literal => |lit| {
             // Check if literal matches value
             return switch (lit) {
@@ -924,38 +1023,92 @@ fn matchPattern(pattern: Expr.Pattern, value: Value) !bool {
     }
 }
 
+fn valueMatchesType(value: Value, typ: Type) bool {
+    return switch (typ) {
+        .int => value == .int,
+        .float => value == .float,
+        .string => value == .string,
+        .bool => value == .bool,
+        .unit => value == .unit,
+        .user_type => |name| value == .struct_instance and std.mem.eql(u8, value.struct_instance.type_name, name),
+        .generic_instance => |expected| blk: {
+            if (value != .struct_instance or
+                !std.mem.eql(u8, value.struct_instance.type_name, expected.base_type) or
+                value.struct_instance.type_args.len != expected.type_args.len)
+            {
+                break :blk false;
+            }
+            for (value.struct_instance.type_args, expected.type_args) |actual_arg, expected_arg| {
+                if (!actual_arg.eql(expected_arg)) break :blk false;
+            }
+            break :blk true;
+        },
+        .array => |expected_element| value == .array and
+            value.array.element_type != null and value.array.element_type.?.eql(expected_element.*),
+        .optional => |inner| value == .null_value or valueMatchesType(value, inner.*),
+        .union_type => |members| blk: {
+            for (members) |member| {
+                if (valueMatchesType(value, member)) break :blk true;
+            }
+            break :blk false;
+        },
+        else => false,
+    };
+}
+
 // ============================================================================
 // Builtin Functions
 // ============================================================================
 
 // Print a value to stdout
 fn builtin_print(allocator: std.mem.Allocator, args: []Value) !Value {
-    _ = allocator;
     if (args.len != 1) return error.InvalidArguments;
+    try printAggregateValue(allocator, args[0], false);
+    return Value{ .unit = {} };
+}
 
-    switch (args[0]) {
+fn printAggregateValue(allocator: std.mem.Allocator, value: Value, quote_strings: bool) !void {
+    switch (value) {
         .int => |val| std.debug.print("{d}", .{val}),
         .float => |val| std.debug.print("{d}", .{val}),
-        .string => |val| std.debug.print("{s}", .{val}),
+        .string => |val| if (quote_strings)
+            std.debug.print("\"{s}\"", .{val})
+        else
+            std.debug.print("{s}", .{val}),
         .bool => |val| std.debug.print("{}", .{val}),
         .unit => std.debug.print("()", .{}),
         .null_value => std.debug.print("null", .{}),
+        .function_ref => |name| std.debug.print("<function {s}>", .{name}),
+        .result_ok => |payload| {
+            std.debug.print("ok(", .{});
+            try printAggregateValue(allocator, payload.*, quote_strings);
+            std.debug.print(")", .{});
+        },
+        .result_err => |payload| {
+            std.debug.print("err(", .{});
+            try printAggregateValue(allocator, payload.*, quote_strings);
+            std.debug.print(")", .{});
+        },
+        .future => |payload| {
+            std.debug.print("future(", .{});
+            try printAggregateValue(allocator, payload.*, quote_strings);
+            std.debug.print(")", .{});
+        },
         .struct_instance => |instance| {
             std.debug.print("{s} {{", .{instance.type_name});
+            const names = try allocator.alloc([]const u8, instance.fields.count());
+            defer allocator.free(names);
+            var name_index: usize = 0;
             var it = instance.fields.iterator();
-            var first = true;
-            while (it.next()) |entry| {
-                if (!first) std.debug.print(", ", .{});
-                first = false;
-                std.debug.print("{s}: ", .{entry.key_ptr.*});
-                // Aggregate output is outside the typed print API; keep this
-                // fallback compact for interpreter diagnostics.
-                switch (entry.value_ptr.*) {
-                    .int => |v| std.debug.print("{d}", .{v}),
-                    .float => |v| std.debug.print("{d}", .{v}),
-                    .string => |v| std.debug.print("\"{s}\"", .{v}),
-                    .bool => |v| std.debug.print("{}", .{v}),
-                    else => std.debug.print("...", .{}),
+            while (it.next()) |entry| : (name_index += 1) {
+                names[name_index] = entry.key_ptr.*;
+            }
+            std.mem.sort([]const u8, names, {}, structFieldNameLessThan);
+            for (names, 0..) |name, index| {
+                if (index > 0) std.debug.print(", ", .{});
+                std.debug.print("{s}: ", .{name});
+                if (instance.fields.get(name)) |field_value| {
+                    try printAggregateValue(allocator, field_value, true);
                 }
             }
             std.debug.print("}}", .{});
@@ -964,18 +1117,15 @@ fn builtin_print(allocator: std.mem.Allocator, args: []Value) !Value {
             std.debug.print("[", .{});
             for (array_value.elements, 0..) |elem, i| {
                 if (i > 0) std.debug.print(", ", .{});
-                switch (elem) {
-                    .int => |v| std.debug.print("{d}", .{v}),
-                    .float => |v| std.debug.print("{d}", .{v}),
-                    .string => |v| std.debug.print("\"{s}\"", .{v}),
-                    .bool => |v| std.debug.print("{}", .{v}),
-                    else => std.debug.print("...", .{}),
-                }
+                try printAggregateValue(allocator, elem, true);
             }
             std.debug.print("]", .{});
         },
     }
-    return Value{ .unit = {} };
+}
+
+fn structFieldNameLessThan(_: void, left: []const u8, right: []const u8) bool {
+    return std.mem.lessThan(u8, left, right);
 }
 
 // Print a value to stdout with newline

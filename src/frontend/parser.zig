@@ -156,7 +156,7 @@ pub const Parser = struct {
         }
 
         // Function declarations
-        if (self.current.tag == .fn_kw) {
+        if (self.current.tag == .fn_kw or self.current.tag == .async_kw) {
             return try self.parseFnDecl();
         }
 
@@ -285,6 +285,35 @@ pub const Parser = struct {
                 // Check for generic type arguments like Box<int>
                 const type_args = try self.parseTypeArgs(true); // true = in type context
 
+                if (std.mem.eql(u8, type_name, "Result")) {
+                    if (type_args.len != 2) {
+                        self.error_reporter.reportTokenError(
+                            "error",
+                            "Result expects exactly two type arguments: Result<T, E>",
+                            self.current,
+                        );
+                        return error.UnexpectedToken;
+                    }
+                    const ok_type = try self.allocator.create(Type);
+                    ok_type.* = type_args[0];
+                    const err_type = try self.allocator.create(Type);
+                    err_type.* = type_args[1];
+                    break :blk Type{ .result = .{ .ok_type = ok_type, .err_type = err_type } };
+                }
+                if (std.mem.eql(u8, type_name, "Future")) {
+                    if (type_args.len != 1) {
+                        self.error_reporter.reportTokenError(
+                            "error",
+                            "Future expects exactly one type argument: Future<T>",
+                            self.current,
+                        );
+                        return error.UnexpectedToken;
+                    }
+                    const inner_type = try self.allocator.create(Type);
+                    inner_type.* = type_args[0];
+                    break :blk Type{ .future = inner_type };
+                }
+
                 if (type_args.len > 0) {
                     // Generic instance like Box<int>
                     break :blk Type{ .generic_instance = .{
@@ -383,6 +412,35 @@ pub const Parser = struct {
 
                 // Check for generic type arguments like Box<int>
                 const type_args = try self.parseTypeArgs(true); // true = in type context
+
+                if (std.mem.eql(u8, type_name, "Result")) {
+                    if (type_args.len != 2) {
+                        self.error_reporter.reportTokenError(
+                            "error",
+                            "Result expects exactly two type arguments: Result<T, E>",
+                            self.current,
+                        );
+                        return error.UnexpectedToken;
+                    }
+                    const ok_type = try self.allocator.create(Type);
+                    ok_type.* = type_args[0];
+                    const err_type = try self.allocator.create(Type);
+                    err_type.* = type_args[1];
+                    break :blk Type{ .result = .{ .ok_type = ok_type, .err_type = err_type } };
+                }
+                if (std.mem.eql(u8, type_name, "Future")) {
+                    if (type_args.len != 1) {
+                        self.error_reporter.reportTokenError(
+                            "error",
+                            "Future expects exactly one type argument: Future<T>",
+                            self.current,
+                        );
+                        return error.UnexpectedToken;
+                    }
+                    const inner_type = try self.allocator.create(Type);
+                    inner_type.* = type_args[0];
+                    break :blk Type{ .future = inner_type };
+                }
 
                 if (type_args.len > 0) {
                     // Generic instance like Box<int>
@@ -537,6 +595,8 @@ pub const Parser = struct {
     }
 
     fn parseFnDecl(self: *Parser) error{ UnexpectedToken, OutOfMemory, InvalidCharacter, Overflow }!Stmt {
+        const is_async = self.current.tag == .async_kw;
+        if (is_async) self.advance();
         try self.expect(.fn_kw);
 
         // Function name
@@ -608,6 +668,7 @@ pub const Parser = struct {
             .parameters = try parameters.toOwnedSlice(self.allocator),
             .return_type = return_type,
             .body = body,
+            .is_async = is_async,
         } };
     }
 
@@ -1132,6 +1193,14 @@ pub const Parser = struct {
 
     // Unary operators (!, -)
     fn parseUnary(self: *Parser) error{ UnexpectedToken, OutOfMemory, InvalidCharacter, Overflow }!*Expr {
+        if (self.current.tag == .await_kw) {
+            self.advance();
+            const operand = try self.parseUnary();
+            const expr = try self.allocator.create(Expr);
+            expr.* = .{ .await_expr = operand };
+            return expr;
+        }
+
         if (self.current.tag == .bang) {
             self.advance();
             const operand = try self.parseUnary();
@@ -1239,6 +1308,11 @@ pub const Parser = struct {
                 const unwrap_expr = try self.allocator.create(Expr);
                 unwrap_expr.* = .{ .optional_unwrap = expr };
                 expr = unwrap_expr;
+            } else if (self.current.tag == .question) {
+                self.advance();
+                const propagate_expr = try self.allocator.create(Expr);
+                propagate_expr.* = .{ .optional_propagate = expr };
+                expr = propagate_expr;
             } else {
                 break;
             }
@@ -1358,12 +1432,35 @@ pub const Parser = struct {
                     }
                     try self.expect(.rparen);
 
+                    const owned_arguments = try arguments.toOwnedSlice(self.allocator);
                     const expr = try self.allocator.create(Expr);
-                    expr.* = .{ .fn_call = .{
-                        .name = name,
-                        .type_args = type_args,
-                        .arguments = try arguments.toOwnedSlice(self.allocator),
-                    } };
+                    if (type_args.len == 0 and std.mem.eql(u8, name, "ok")) {
+                        if (owned_arguments.len != 1) {
+                            self.error_reporter.reportTokenError(
+                                "error",
+                                "ok() expects exactly one argument",
+                                self.current,
+                            );
+                            return error.UnexpectedToken;
+                        }
+                        expr.* = .{ .result_ok = owned_arguments[0] };
+                    } else if (type_args.len == 0 and std.mem.eql(u8, name, "err")) {
+                        if (owned_arguments.len != 1) {
+                            self.error_reporter.reportTokenError(
+                                "error",
+                                "err() expects exactly one argument",
+                                self.current,
+                            );
+                            return error.UnexpectedToken;
+                        }
+                        expr.* = .{ .result_err = owned_arguments[0] };
+                    } else {
+                        expr.* = .{ .fn_call = .{
+                            .name = name,
+                            .type_args = type_args,
+                            .arguments = owned_arguments,
+                        } };
+                    }
                     return expr;
                 }
 
@@ -1448,6 +1545,7 @@ pub const Parser = struct {
             // Try to parse a statement first (const/let/fn/return/expr with semicolon)
             if (self.current.tag == .const_kw or
                 self.current.tag == .let_kw or
+                self.current.tag == .fn_kw or
                 self.current.tag == .return_kw or
                 self.current.tag == .break_kw or
                 self.current.tag == .continue_kw)
@@ -1685,6 +1783,22 @@ pub const Parser = struct {
     }
 
     fn parsePattern(self: *Parser) error{ UnexpectedToken, OutOfMemory, InvalidCharacter, Overflow }!Expr.Pattern {
+        if (self.current.tag == .is_kw) {
+            self.advance();
+            const typ = try self.parseTypeAnnotation();
+            var binding: ?[]const u8 = null;
+            if (self.current.tag == .as_kw) {
+                self.advance();
+                if (self.current.tag != .identifier) {
+                    self.error_reporter.reportTokenError("error", "Expected binding name after 'as'", self.current);
+                    return error.UnexpectedToken;
+                }
+                binding = self.source[self.current.loc.start..self.current.loc.end];
+                self.advance();
+            }
+            return .{ .type_pattern = .{ .typ = typ, .binding = binding } };
+        }
+
         // Wildcard pattern: _
         if (self.current.tag == .identifier) {
             const text = self.source[self.current.loc.start..self.current.loc.end];

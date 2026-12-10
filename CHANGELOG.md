@@ -7,7 +7,31 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-10
+
 ### Added
+- 🧩 **Closures and Function Values**
+  - Added inferred named-function aliases (`let operation = add;`) callable through the alias across AST, IR, C, and LLVM
+  - Added lexical capture for nested `fn` declarations: visible values are snapshotted at declaration time and are immutable inside the closure
+  - Function values remain restricted to direct local aliases; passing, returning, comparing, or storing them in aggregates is rejected
+
+- 🎯 **Match Type Patterns and Aggregate Printing**
+  - Added `is Type` and `is Type as name` match patterns with type checking and exhaustiveness across all backends
+  - Extended `print`/`println` to recursively nested arrays and structs with printable fields
+
+- ❔ **Optional Propagation**
+  - Added postfix `?` inside optional-returning functions: propagates `null` early or unwraps the payload
+
+- 🧯 **Result Values and Error Propagation**
+  - Added builtin `Result<T, E>` with `ok(payload)` / `err(payload)` constructors
+  - Postfix `?` inside result-returning functions returns the error value unchanged or unwraps the `ok` payload; error types must be compatible
+  - Results compare by side and payload value across AST, IR, C, and LLVM
+
+- ⏳ **Async Functions and Futures**
+  - Added `async fn` declarations returning `Future<T>` and `await` unwrapping (valid inside async functions and at the top level)
+  - Async calls execute eagerly and return completed futures; there is no scheduler or suspension yet, and async generic functions are rejected
+  - `Result` and `Future` are builtin type names that shadow user structs with those names in type position
+
 - 🧭 **Exhaustive and Checked Match Patterns**
   - Added signed integer and float literal patterns, including the full `i64` minimum value
   - Added interval-based exhaustiveness for integer patterns and ranges, alongside complete `true`/`false` boolean matches

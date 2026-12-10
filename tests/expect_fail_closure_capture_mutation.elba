@@ -1,0 +1,10 @@
+fn attempt() -> int {
+    let value = 1;
+    fn update() -> int {
+        value = value + 1;
+        value
+    }
+    update()
+}
+
+println(int_to_str(attempt()));

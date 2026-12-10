@@ -1,0 +1,6 @@
+fn identity(value: int) -> int {
+    value
+}
+
+let operation = identity;
+operation("not an integer");

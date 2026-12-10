@@ -21,6 +21,8 @@ pub const ValueType = enum {
     function,
     optional,
     union_type,
+    result,
+    future,
 
     /// Convert from runtime TypeTag
     pub fn fromRuntimeTag(tag: runtime.TypeTag) ValueType {
@@ -51,6 +53,8 @@ pub const ValueType = enum {
             .function => .function,
             .optional => .optional,
             .union_type => .union_type,
+            .result => .union_type,
+            .future => .optional,
         };
     }
 };
@@ -147,6 +151,16 @@ pub const Opcode = enum {
     optional_unwrap, // Unwrap optional (T? -> T, error if null)
     optional_is_null, // Check if optional is null
 
+    // Result operations
+    result_ok, // Wrap value as ok(payload)
+    result_err, // Wrap value as err(payload)
+    result_is_err, // Check if result is err
+    result_unwrap_ok, // Extract ok payload (error if err)
+
+    // Future operations
+    future_wrap, // Wrap value as Future<T>
+    future_unwrap, // Extract Future<T> payload (await)
+
     // Type operations
     type_check, // Check type (is)
 
@@ -160,6 +174,7 @@ pub const Instruction = struct {
     operand2: i64 = 0, // Secondary operand (arg count, field index, etc.)
     operand3: i64 = 0, // Tertiary operand (type info, flags, etc.)
     string_data: ?[]const u8 = null, // String data (variable names, function names, etc.)
+    generic_type_args: []const GenericTypeArg = &.{},
 
     /// Create a simple instruction with no operands
     pub fn simple(op: Opcode) Instruction {
@@ -181,6 +196,69 @@ pub const Instruction = struct {
         return .{ .op = op, .string_data = str, .operand2 = operand };
     }
 };
+
+pub const GenericTypeArg = struct {
+    descriptor: []const u8,
+    value_type: ValueType,
+};
+
+pub const GenericDescriptorTemplate = struct {
+    format: []const u8,
+    type_param_indices: []usize,
+
+    pub fn deinit(self: GenericDescriptorTemplate, allocator: std.mem.Allocator) void {
+        allocator.free(self.format);
+        allocator.free(self.type_param_indices);
+    }
+};
+
+pub fn genericDescriptorTemplate(
+    allocator: std.mem.Allocator,
+    descriptor: []const u8,
+    type_params: []const []const u8,
+) !?GenericDescriptorTemplate {
+    var format = try std.ArrayList(u8).initCapacity(allocator, descriptor.len);
+    defer format.deinit(allocator);
+    var indices = try std.ArrayList(usize).initCapacity(allocator, type_params.len);
+    defer indices.deinit(allocator);
+
+    var segment_start: usize = 0;
+    for (descriptor, 0..) |character, index| {
+        if (character != '<' and character != '>' and character != ',' and character != '|') continue;
+        try appendDescriptorSegment(&format, &indices, allocator, descriptor[segment_start..index], type_params);
+        try format.append(allocator, character);
+        segment_start = index + 1;
+    }
+    try appendDescriptorSegment(&format, &indices, allocator, descriptor[segment_start..], type_params);
+    if (indices.items.len == 0) return null;
+
+    const owned_format = try allocator.dupe(u8, format.items);
+    errdefer allocator.free(owned_format);
+    const owned_indices = try allocator.dupe(usize, indices.items);
+    return .{
+        .format = owned_format,
+        .type_param_indices = owned_indices,
+    };
+}
+
+fn appendDescriptorSegment(
+    format: *std.ArrayList(u8),
+    indices: *std.ArrayList(usize),
+    allocator: std.mem.Allocator,
+    segment: []const u8,
+    type_params: []const []const u8,
+) !void {
+    const name = if (std.mem.startsWith(u8, segment, "$")) segment[1..] else segment;
+    for (type_params, 0..) |type_param, index| {
+        if (std.mem.eql(u8, name, type_param)) {
+            try format.appendSlice(allocator, "%s");
+            try indices.append(allocator, index);
+            return;
+        }
+    }
+    if (std.mem.startsWith(u8, segment, "$")) return error.UnsupportedGenericTypeDescriptor;
+    try format.appendSlice(allocator, segment);
+}
 
 pub const Function = struct {
     name: []const u8,
@@ -221,6 +299,9 @@ pub const Program = struct {
     pub fn deinit(self: *Program, allocator: std.mem.Allocator) void {
         // Free instructions for each function
         for (self.functions) |func| {
+            for (func.instructions) |inst| {
+                if (inst.generic_type_args.len > 0) allocator.free(inst.generic_type_args);
+            }
             allocator.free(func.instructions);
             allocator.free(func.param_names);
         }
@@ -265,6 +346,9 @@ pub const Builder = struct {
     }
 
     pub fn deinit(self: *Builder) void {
+        for (self.instructions.items) |inst| {
+            if (inst.generic_type_args.len > 0) self.allocator.free(inst.generic_type_args);
+        }
         self.instructions.deinit(self.allocator);
         self.string_pool.deinit();
         self.string_list.deinit(self.allocator);
@@ -296,6 +380,24 @@ pub const Builder = struct {
             .operand2 = op2,
             .operand3 = op3,
             .string_data = str,
+        });
+    }
+
+    pub fn emitCallWithTypeArgs(
+        self: *Builder,
+        name: []const u8,
+        arg_count: i64,
+        argument_type: i64,
+        type_args: []const GenericTypeArg,
+    ) !void {
+        const owned_type_args = try self.allocator.dupe(GenericTypeArg, type_args);
+        errdefer self.allocator.free(owned_type_args);
+        try self.instructions.append(self.allocator, .{
+            .op = .call,
+            .operand2 = arg_count,
+            .operand3 = argument_type,
+            .string_data = name,
+            .generic_type_args = owned_type_args,
         });
     }
 
@@ -433,7 +535,20 @@ pub fn printProgram(program: Program, writer: anytype) !void {
                     std.debug.print(" {s}", .{str});
                 },
                 .jump, .jump_if_false, .jump_if_true => std.debug.print(" -> {d}", .{inst.operand1}),
-                .call => std.debug.print(" {s}({d})", .{ inst.string_data orelse "?", inst.operand2 }),
+                .call => {
+                    std.debug.print(" {s}({d})", .{ inst.string_data orelse "?", inst.operand2 });
+                    if (inst.generic_type_args.len > 0) {
+                        std.debug.print("<", .{});
+                        for (inst.generic_type_args, 0..) |type_arg, index| {
+                            if (index > 0) std.debug.print(", ", .{});
+                            std.debug.print("{s}", .{type_arg.descriptor});
+                        }
+                        std.debug.print(">", .{});
+                    }
+                },
+                .optional_wrap => if (inst.string_data) |descriptor| {
+                    std.debug.print(" type={s} tag={d}", .{ descriptor, inst.operand3 });
+                },
                 .array_new => std.debug.print(" size={d}", .{inst.operand1}),
                 .struct_new => std.debug.print(" fields={d}", .{inst.operand1}),
                 .field_get, .field_set => std.debug.print(" field_idx={d}", .{inst.operand1}),

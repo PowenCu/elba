@@ -13,6 +13,7 @@ pub const CCodeGen = struct {
     indent_level: usize,
     label_counter: usize,
     variables: std.StringHashMap(bool), // Track declared variables
+    current_type_params: []const []const u8,
 
     // Track which features are used for optimized code generation
     uses_strings: bool,
@@ -119,6 +120,7 @@ pub const CCodeGen = struct {
             .indent_level = 0,
             .label_counter = 0,
             .variables = std.StringHashMap(bool).init(allocator),
+            .current_type_params = &.{},
             .uses_strings = false,
             .uses_arrays = false,
             .uses_structs = false,
@@ -204,7 +206,7 @@ pub const CCodeGen = struct {
                     },
                     .array_new, .array_get, .array_set => self.uses_arrays = true,
                     .struct_new, .field_get, .field_set => self.uses_structs = true,
-                    .optional_wrap, .optional_unwrap, .optional_is_null => self.uses_tagged_values = true,
+                    .optional_wrap, .optional_unwrap, .optional_is_null, .result_ok, .result_err, .result_is_err, .result_unwrap_ok, .future_wrap, .future_unwrap => self.uses_tagged_values = true,
                     .type_check => {
                         const checked_type = ir.decodeValueType(inst.operand3);
                         if (checked_type == .optional or checked_type == .union_type) self.uses_tagged_values = true;
@@ -250,6 +252,7 @@ pub const CCodeGen = struct {
         try self.writeLine("#include <stdint.h>");
         try self.writeLine("#include <stdbool.h>");
         try self.writeLine("#include <string.h>");
+        if (self.uses_tagged_values) try self.writeLine("#include <stdarg.h>");
         if (self.used_builtins.contains("str_trim") or
             self.used_builtins.contains("str_to_int") or
             self.used_builtins.contains("str_to_float"))
@@ -297,6 +300,7 @@ pub const CCodeGen = struct {
             try self.writeLine("    ElbaInt tag;");
             try self.writeLine("    uint64_t bits;");
             try self.writeLine("    const char* type_name;");
+            try self.writeLine("    ElbaInt payload_tag;");
             try self.writeLine("} ElbaTaggedValue;");
         }
         try self.writeLine("");
@@ -343,6 +347,22 @@ pub const CCodeGen = struct {
             try self.writeLine("    return ptr;");
             try self.writeLine("}");
             try self.writeLine("");
+            if (self.uses_tagged_values) {
+                try self.writeLine("static const char* elba_format_type(const char* format, ...) {");
+                try self.writeLine("    va_list args, measure;");
+                try self.writeLine("    va_start(args, format);");
+                try self.writeLine("    va_copy(measure, args);");
+                try self.writeLine("    int length = vsnprintf(NULL, 0, format, measure);");
+                try self.writeLine("    va_end(measure);");
+                try self.writeLine("    if (length < 0) { fprintf(stderr, \"Type descriptor formatting failed!\\n\"); elba_cleanup(); exit(1); }");
+                try self.writeLine("    char* result = (char*)elba_malloc((size_t)length + 1);");
+                try self.writeLine("    int written = vsnprintf(result, (size_t)length + 1, format, args);");
+                try self.writeLine("    va_end(args);");
+                try self.writeLine("    if (written != length) { fprintf(stderr, \"Type descriptor formatting failed!\\n\"); elba_cleanup(); exit(1); }");
+                try self.writeLine("    return result;");
+                try self.writeLine("}");
+                try self.writeLine("");
+            }
             try self.writeLine("static void elba_cleanup(void) {");
             try self.writeLine("    for (size_t i = 0; i < allocation_count; i++) {");
             try self.writeLine("        free(allocations[i]);");
@@ -481,10 +501,34 @@ pub const CCodeGen = struct {
             try self.write("#define ELBA_TAG_UNION ");
             try self.writeInt(@backingInt(ValueType.union_type));
             try self.writeLine("");
+            try self.write("#define ELBA_TAG_RESULT_OK ");
+            try self.writeInt(@as(i64, @backingInt(ValueType.result)) + 100);
+            try self.writeLine("");
+            try self.write("#define ELBA_TAG_RESULT_ERR ");
+            try self.writeInt(@as(i64, @backingInt(ValueType.result)) + 101);
+            try self.writeLine("");
+            try self.write("#define ELBA_TAG_FUTURE ");
+            try self.writeInt(@backingInt(ValueType.future));
+            try self.writeLine("");
             try self.writeLine("static bool elba_tagged_equal(const ElbaTaggedValue* left, const ElbaTaggedValue* right) {");
             try self.writeLine("    if (!left || !right) return left == right;");
             try self.writeLine("    if (left->tag != right->tag) return false;");
             try self.writeLine("    if (strcmp(left->type_name, right->type_name) != 0) return false;");
+            try self.writeLine("    if (left->tag == ELBA_TAG_RESULT_OK || left->tag == ELBA_TAG_RESULT_ERR || left->tag == ELBA_TAG_FUTURE) {");
+            try self.writeLine("        if (left->payload_tag == ELBA_TAG_FLOAT) {");
+            try self.writeLine("            double left_value, right_value;");
+            try self.writeLine("            memcpy(&left_value, &left->bits, sizeof(left_value));");
+            try self.writeLine("            memcpy(&right_value, &right->bits, sizeof(right_value));");
+            try self.writeLine("            return left_value == right_value;");
+            try self.writeLine("        }");
+            try self.writeLine("        if (left->payload_tag == ELBA_TAG_STRING) {");
+            try self.writeLine("            return strcmp((const char*)(uintptr_t)left->bits, (const char*)(uintptr_t)right->bits) == 0;");
+            try self.writeLine("        }");
+            try self.writeLine("        if (left->payload_tag == ELBA_TAG_OPTIONAL || left->payload_tag == ELBA_TAG_UNION || left->payload_tag == ELBA_TAG_RESULT_OK || left->payload_tag == ELBA_TAG_RESULT_ERR || left->payload_tag == ELBA_TAG_FUTURE) {");
+            try self.writeLine("            return elba_tagged_equal((const ElbaTaggedValue*)(uintptr_t)left->bits, (const ElbaTaggedValue*)(uintptr_t)right->bits);");
+            try self.writeLine("        }");
+            try self.writeLine("        return left->bits == right->bits;");
+            try self.writeLine("    }");
             try self.writeLine("    if (left->tag == ELBA_TAG_FLOAT) {");
             try self.writeLine("        double left_value, right_value;");
             try self.writeLine("        memcpy(&left_value, &left->bits, sizeof(left_value));");
@@ -843,11 +887,21 @@ pub const CCodeGen = struct {
         try self.write("(");
 
         // Add parameters
+        var parameter_count: usize = 0;
         var i: usize = 0;
         while (i < func.param_count) : (i += 1) {
-            if (i > 0) try self.write(", ");
+            if (parameter_count > 0) try self.write(", ");
             try self.write("StackValue param");
             try self.writeInt(@intCast(i));
+            parameter_count += 1;
+        }
+        for (func.type_params) |type_param| {
+            if (parameter_count > 0) try self.write(", ");
+            try self.write("ElbaInt type_tag_");
+            try self.write(type_param);
+            try self.write(", const char* type_name_");
+            try self.write(type_param);
+            parameter_count += 2;
         }
 
         try self.writeLine(");");
@@ -877,11 +931,22 @@ pub const CCodeGen = struct {
         try self.write("(");
 
         // Add parameters
+        self.current_type_params = func.type_params;
+        var parameter_count: usize = 0;
         var i: usize = 0;
         while (i < func.param_count) : (i += 1) {
-            if (i > 0) try self.write(", ");
+            if (parameter_count > 0) try self.write(", ");
             try self.write("StackValue param");
             try self.writeInt(@intCast(i));
+            parameter_count += 1;
+        }
+        for (func.type_params) |type_param| {
+            if (parameter_count > 0) try self.write(", ");
+            try self.write("ElbaInt type_tag_");
+            try self.write(type_param);
+            try self.write(", const char* type_name_");
+            try self.write(type_param);
+            parameter_count += 2;
         }
 
         try self.writeLine(") {");
@@ -946,6 +1011,7 @@ pub const CCodeGen = struct {
 
         self.indent_level -= 1;
         try self.writeLine("}");
+        self.current_type_params = &.{};
     }
 
     /// Generate instructions with labels for jumps
@@ -976,6 +1042,51 @@ pub const CCodeGen = struct {
             }
 
             try self.generateInstruction(inst, i);
+        }
+    }
+
+    fn genericTypeParamIndex(self: *CCodeGen, descriptor: []const u8) ?usize {
+        const name = if (std.mem.startsWith(u8, descriptor, "$")) descriptor[1..] else descriptor;
+        for (self.current_type_params, 0..) |type_param, index| {
+            if (std.mem.eql(u8, name, type_param)) return index;
+        }
+        return null;
+    }
+
+    fn writeTypeDescriptorExpression(self: *CCodeGen, descriptor: []const u8) !void {
+        const template = try ir.genericDescriptorTemplate(self.allocator, descriptor, self.current_type_params);
+        if (template) |value| {
+            defer value.deinit(self.allocator);
+            try self.write("elba_format_type(\"");
+            try self.writeEscapedString(value.format);
+            try self.write("\"");
+            for (value.type_param_indices) |index| {
+                try self.write(", type_name_");
+                try self.write(self.current_type_params[index]);
+            }
+            try self.write(")");
+        } else {
+            try self.write("\"");
+            try self.writeEscapedString(descriptor);
+            try self.write("\"");
+        }
+    }
+
+    fn writeGenericCallArguments(
+        self: *CCodeGen,
+        type_args: []const ir.GenericTypeArg,
+        has_prior_arguments: bool,
+    ) !void {
+        for (type_args, 0..) |type_arg, index| {
+            if (has_prior_arguments or index > 0) try self.write(", ");
+            if (self.genericTypeParamIndex(type_arg.descriptor)) |generic_index| {
+                try self.write("type_tag_");
+                try self.write(self.current_type_params[generic_index]);
+            } else {
+                try self.writeInt(@backingInt(type_arg.value_type));
+            }
+            try self.write(", ");
+            try self.writeTypeDescriptorExpression(type_arg.descriptor);
         }
     }
 
@@ -1131,8 +1242,8 @@ pub const CCodeGen = struct {
                 const left_type = ir.decodeBinaryLeft(inst.operand3);
                 const right_type = ir.decodeBinaryRight(inst.operand3);
 
-                const left_is_tagged = left_type == .optional or left_type == .union_type;
-                const right_is_tagged = right_type == .optional or right_type == .union_type;
+                const left_is_tagged = left_type == .optional or left_type == .union_type or left_type == .result or left_type == .future;
+                const right_is_tagged = right_type == .optional or right_type == .union_type or right_type == .result or right_type == .future;
                 if ((left_is_tagged or right_is_tagged) and (inst.op == .eq or inst.op == .neq)) {
                     try self.writeIndent();
                     try self.writeLine("elba_check_stack_underflow();");
@@ -1512,6 +1623,7 @@ pub const CCodeGen = struct {
                                 try self.write("arg");
                                 try self.writeInt(i);
                             }
+                            try self.writeGenericCallArguments(inst.generic_type_args, arg_count > 0);
 
                             try self.writeLine(");");
                             try self.writeIndent();
@@ -1528,7 +1640,9 @@ pub const CCodeGen = struct {
                             try self.writeIndent();
                             try self.write("StackValue result = elba_");
                             try self.write(func_name);
-                            try self.writeLine("();");
+                            try self.write("(");
+                            try self.writeGenericCallArguments(inst.generic_type_args, false);
+                            try self.writeLine(");");
                             try self.writeIndent();
                             try self.writeLine("elba_check_stack_overflow();");
                             try self.writeIndent();
@@ -1714,10 +1828,19 @@ pub const CCodeGen = struct {
                     2 => actual_type == .float,
                     3 => actual_type == .string,
                     4 => actual_type == .bool,
+                    12 => actual_type == .result,
+                    13 => actual_type == .future,
                     else => false,
                 };
                 const negate = inst.operand2 != 0;
-                if (actual_type == .optional or actual_type == .union_type) {
+                if (inst.operand1 == 10 or inst.operand1 == 11) {
+                    try self.writeLine("elba_check_stack_underflow();");
+                    try self.writeLine("stack_top--;  // discard the checked value");
+                    try self.write("elba_push_bool(");
+                    const static_matches = inst.operand1 == 10;
+                    try self.write(if (if (negate) !static_matches else static_matches) "true" else "false");
+                    try self.writeLine(");");
+                } else if (actual_type == .optional or actual_type == .union_type or actual_type == .result or actual_type == .future) {
                     const target_tag: i64 = switch (inst.operand1) {
                         1 => @backingInt(ValueType.int),
                         2 => @backingInt(ValueType.float),
@@ -1728,6 +1851,8 @@ pub const CCodeGen = struct {
                         7 => @backingInt(ValueType.null_type),
                         8 => @backingInt(ValueType.optional),
                         9 => @backingInt(ValueType.union_type),
+                        12 => @as(i64, @backingInt(ValueType.result)) + 100,
+                        13 => @backingInt(ValueType.future),
                         else => -1,
                     };
                     try self.writeLine("{");
@@ -1777,14 +1902,29 @@ pub const CCodeGen = struct {
                 try self.writeLine("ElbaTaggedValue* tagged = (ElbaTaggedValue*)elba_malloc(sizeof(ElbaTaggedValue));");
                 try self.writeIndent();
                 try self.write("tagged->tag = ");
-                try self.writeInt(@backingInt(payload_type));
+                if (self.genericTypeParamIndex(inst.string_data orelse "")) |index| {
+                    try self.write("type_tag_");
+                    try self.write(self.current_type_params[index]);
+                } else {
+                    try self.writeInt(@backingInt(payload_type));
+                }
                 try self.writeLine(";");
                 try self.writeIndent();
                 try self.writeLine("tagged->bits = payload.bits;");
                 try self.writeIndent();
-                try self.write("tagged->type_name = \"");
-                try self.writeEscapedString(inst.string_data orelse "unknown");
-                try self.writeLine("\";");
+                try self.write("tagged->payload_tag = ");
+                try self.writeInt(@backingInt(payload_type));
+                try self.writeLine(";");
+                try self.writeIndent();
+                if (self.genericTypeParamIndex(inst.string_data orelse "")) |index| {
+                    try self.write("tagged->type_name = type_name_");
+                    try self.write(self.current_type_params[index]);
+                    try self.writeLine(";");
+                } else {
+                    try self.write("tagged->type_name = ");
+                    try self.writeTypeDescriptorExpression(inst.string_data orelse "unknown");
+                    try self.writeLine(";");
+                }
                 try self.writeIndent();
                 try self.writeLine("elba_push_ptr((void*)tagged);");
                 self.indent_level -= 1;
@@ -1808,6 +1948,135 @@ pub const CCodeGen = struct {
             },
             .optional_is_null => {
                 try self.writeLine("elba_push_bool(elba_pop_ptr() == NULL);");
+            },
+            .result_ok => {
+                const payload_type = ir.decodeValueType(inst.operand3) orelse .null_type;
+                try self.writeLine("{");
+                self.indent_level += 1;
+                try self.writeIndent();
+                try self.writeLine("elba_check_stack_underflow();");
+                try self.writeIndent();
+                try self.writeLine("StackValue payload = stack[--stack_top];");
+                try self.writeIndent();
+                try self.writeLine("ElbaTaggedValue* tagged = (ElbaTaggedValue*)elba_malloc(sizeof(ElbaTaggedValue));");
+                try self.writeIndent();
+                try self.write("tagged->tag = ");
+                try self.writeInt(@as(i64, @backingInt(ValueType.result)) + 100);
+                try self.writeLine(";");
+                try self.writeIndent();
+                try self.writeLine("tagged->bits = payload.bits;");
+                try self.writeIndent();
+                try self.write("tagged->payload_tag = ");
+                try self.writeInt(@backingInt(payload_type));
+                try self.writeLine(";");
+                try self.writeIndent();
+                try self.writeLine("tagged->type_name = \"ok\";");
+                try self.writeIndent();
+                try self.writeLine("elba_push_ptr((void*)tagged);");
+                self.indent_level -= 1;
+                try self.writeIndent();
+                try self.writeLine("}");
+            },
+            .result_err => {
+                const payload_type = ir.decodeValueType(inst.operand3) orelse .null_type;
+                try self.writeLine("{");
+                self.indent_level += 1;
+                try self.writeIndent();
+                try self.writeLine("elba_check_stack_underflow();");
+                try self.writeIndent();
+                try self.writeLine("StackValue payload = stack[--stack_top];");
+                try self.writeIndent();
+                try self.writeLine("ElbaTaggedValue* tagged = (ElbaTaggedValue*)elba_malloc(sizeof(ElbaTaggedValue));");
+                try self.writeIndent();
+                try self.write("tagged->tag = ");
+                try self.writeInt(@as(i64, @backingInt(ValueType.result)) + 101);
+                try self.writeLine(";");
+                try self.writeIndent();
+                try self.writeLine("tagged->bits = payload.bits;");
+                try self.writeIndent();
+                try self.write("tagged->payload_tag = ");
+                try self.writeInt(@backingInt(payload_type));
+                try self.writeLine(";");
+                try self.writeIndent();
+                try self.writeLine("tagged->type_name = \"err\";");
+                try self.writeIndent();
+                try self.writeLine("elba_push_ptr((void*)tagged);");
+                self.indent_level -= 1;
+                try self.writeIndent();
+                try self.writeLine("}");
+            },
+            .result_is_err => {
+                try self.writeLine("{");
+                self.indent_level += 1;
+                try self.writeIndent();
+                try self.writeLine("ElbaTaggedValue* tagged = (ElbaTaggedValue*)elba_pop_ptr();");
+                try self.writeIndent();
+                try self.write("elba_push_bool(tagged != NULL && tagged->tag == ");
+                try self.writeInt(@as(i64, @backingInt(ValueType.result)) + 101);
+                try self.writeLine(");");
+                self.indent_level -= 1;
+                try self.writeIndent();
+                try self.writeLine("}");
+            },
+            .result_unwrap_ok => {
+                try self.writeLine("{");
+                self.indent_level += 1;
+                try self.writeIndent();
+                try self.writeLine("ElbaTaggedValue* tagged = (ElbaTaggedValue*)elba_pop_ptr();");
+                try self.writeIndent();
+                try self.write("if (!tagged || tagged->tag != ");
+                try self.writeInt(@as(i64, @backingInt(ValueType.result)) + 100);
+                try self.writeLine(") elba_arithmetic_error(\"Cannot unwrap err result!\");");
+                try self.writeIndent();
+                try self.writeLine("elba_check_stack_overflow();");
+                try self.writeIndent();
+                try self.writeLine("stack[stack_top++].bits = tagged->bits;");
+                self.indent_level -= 1;
+                try self.writeIndent();
+                try self.writeLine("}");
+            },
+            .future_wrap => {
+                const payload_type = ir.decodeValueType(inst.operand3) orelse .null_type;
+                try self.writeLine("{");
+                self.indent_level += 1;
+                try self.writeIndent();
+                try self.writeLine("elba_check_stack_underflow();");
+                try self.writeIndent();
+                try self.writeLine("StackValue payload = stack[--stack_top];");
+                try self.writeIndent();
+                try self.writeLine("ElbaTaggedValue* tagged = (ElbaTaggedValue*)elba_malloc(sizeof(ElbaTaggedValue));");
+                try self.writeIndent();
+                try self.write("tagged->tag = ");
+                try self.writeInt(@backingInt(ValueType.future));
+                try self.writeLine(";");
+                try self.writeIndent();
+                try self.writeLine("tagged->bits = payload.bits;");
+                try self.writeIndent();
+                try self.write("tagged->payload_tag = ");
+                try self.writeInt(@backingInt(payload_type));
+                try self.writeLine(";");
+                try self.writeIndent();
+                try self.writeLine("tagged->type_name = \"future\";");
+                try self.writeIndent();
+                try self.writeLine("elba_push_ptr((void*)tagged);");
+                self.indent_level -= 1;
+                try self.writeIndent();
+                try self.writeLine("}");
+            },
+            .future_unwrap => {
+                try self.writeLine("{");
+                self.indent_level += 1;
+                try self.writeIndent();
+                try self.writeLine("ElbaTaggedValue* tagged = (ElbaTaggedValue*)elba_pop_ptr();");
+                try self.writeIndent();
+                try self.writeLine("if (!tagged) elba_arithmetic_error(\"Cannot await null future!\");");
+                try self.writeIndent();
+                try self.writeLine("elba_check_stack_overflow();");
+                try self.writeIndent();
+                try self.writeLine("stack[stack_top++].bits = tagged->bits;");
+                self.indent_level -= 1;
+                try self.writeIndent();
+                try self.writeLine("}");
             },
         }
     }

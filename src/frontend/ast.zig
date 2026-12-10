@@ -12,7 +12,20 @@ pub const Type = union(enum) {
     array: *Type, // Array type like [int], [str], etc.
     optional: *Type, // Optional type like int?, str?, etc.
     union_type: []Type, // Union type like int | str
+    function: FunctionType,
+    result: ResultType, // Result type like Result<int, str>
+    future: *Type, // Future type like Future<int>
     unknown,
+
+    pub const ResultType = struct {
+        ok_type: *Type,
+        err_type: *Type,
+    };
+
+    pub const FunctionType = struct {
+        parameter_types: []Type,
+        return_type: *Type,
+    };
 
     pub const GenericInstance = struct {
         base_type: []const u8, // Base type name (e.g., "Box", "List")
@@ -71,6 +84,26 @@ pub const Type = union(enum) {
                 }
                 return true;
             },
+            .function => |function_type| {
+                const other_type = other.function;
+                if (function_type.parameter_types.len != other_type.parameter_types.len or
+                    !function_type.return_type.eql(other_type.return_type.*))
+                {
+                    return false;
+                }
+                for (function_type.parameter_types, other_type.parameter_types) |left, right| {
+                    if (!left.eql(right)) return false;
+                }
+                return true;
+            },
+            .result => |result_type| {
+                const other_type = other.result;
+                return result_type.ok_type.eql(other_type.ok_type.*) and
+                    result_type.err_type.eql(other_type.err_type.*);
+            },
+            .future => |inner_type| {
+                return inner_type.eql(other.future.*);
+            },
             else => return true,
         }
     }
@@ -85,6 +118,10 @@ pub const Value = union(enum) {
     null_value: void,
     struct_instance: StructInstance,
     array: ArrayValue,
+    function_ref: []const u8,
+    result_ok: *Value,
+    result_err: *Value,
+    future: *Value,
 
     pub const ArrayValue = struct {
         elements: []Value,
@@ -123,7 +160,11 @@ pub const Expr = union(enum) {
     array_access: ArrayAccess,
     is_check: IsCheck,
     optional_unwrap: *Expr,
+    optional_propagate: *Expr,
     optional_coalesce: OptionalCoalesce,
+    await_expr: *Expr,
+    result_ok: *Expr,
+    result_err: *Expr,
 
     pub const OptionalCoalesce = struct {
         optional: *Expr,
@@ -154,6 +195,12 @@ pub const Expr = union(enum) {
         variable: []const u8, // Variable binding (catches anything)
         wildcard: void, // _ pattern (catches anything without binding)
         range: Range, // Range pattern like 1..10
+        type_pattern: TypePattern,
+    };
+
+    pub const TypePattern = struct {
+        typ: Type,
+        binding: ?[]const u8 = null,
     };
 
     pub const Range = struct {
@@ -316,6 +363,7 @@ pub const Stmt = union(enum) {
         parameters: []Parameter,
         return_type: Type,
         body: *Expr,
+        is_async: bool = false,
     };
 
     pub const Parameter = struct {

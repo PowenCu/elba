@@ -16,6 +16,14 @@ if (!(Test-Path $elbaExe)) {
     exit 1
 }
 
+# Verify the executable actually starts (matches the other test scripts)
+& $elbaExe --version 2>&1 | Out-Null
+if ($LASTEXITCODE -ne 0) {
+    Write-Host "Error: Elba executable failed to start (exit code $LASTEXITCODE)." -ForegroundColor Red
+    Write-Host "Rebuild with 'zig build' and ensure the LLVM runtime libraries are available." -ForegroundColor Yellow
+    exit 1
+}
+
 # Get all example files
 $exampleFiles = Get-ChildItem $examplesDir -Filter $Filter -Recurse | Where-Object { $_.Name -ne ".*" }
 

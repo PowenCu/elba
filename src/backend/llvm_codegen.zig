@@ -50,6 +50,8 @@ pub const LLVMCodeGen = struct {
 
     // Current function compilation state
     current_function: ?c.LLVMValueRef,
+    current_type_params: []const []const u8,
+    current_parameter_count: usize,
     stack: std.ArrayList(c.LLVMValueRef),
     variables: std.StringHashMap(c.LLVMValueRef),
     variable_types: std.StringHashMap(c.LLVMTypeRef),
@@ -103,6 +105,8 @@ pub const LLVMCodeGen = struct {
             .ptr_type = ptr_type,
             .functions = std.StringHashMap(c.LLVMValueRef).init(allocator),
             .current_function = null,
+            .current_type_params = &.{},
+            .current_parameter_count = 0,
             .stack = try std.ArrayList(c.LLVMValueRef).initCapacity(allocator, 256),
             .variables = std.StringHashMap(c.LLVMValueRef).init(allocator),
             .variable_types = std.StringHashMap(c.LLVMTypeRef).init(allocator),
@@ -184,11 +188,11 @@ pub const LLVMCodeGen = struct {
         try self.declareCFunction("printf", self.i64_type, &[_]c.LLVMTypeRef{self.ptr_type}, true);
         try self.declareCFunction("puts", self.i32_type, &[_]c.LLVMTypeRef{self.ptr_type}, false);
 
-        // malloc - memory allocation
+        // malloc - memory allocation. Native allocations are process-lifetime:
+        // the LLVM backend does not track or free them individually (the OS
+        // reclaims memory at exit), unlike the C backend's tracked cleanup.
         try self.declareCFunction("malloc", self.ptr_type, &[_]c.LLVMTypeRef{self.i64_type}, false);
 
-        // free - memory deallocation
-        try self.declareCFunction("free", self.void_type, &[_]c.LLVMTypeRef{self.ptr_type}, false);
         try self.declareCFunction("exit", self.void_type, &[_]c.LLVMTypeRef{self.i32_type}, false);
         try self.declareCFunction(errno_function_name, self.ptr_type, &[_]c.LLVMTypeRef{}, false);
 
@@ -379,19 +383,33 @@ pub const LLVMCodeGen = struct {
         c.LLVMPositionBuilderAtEnd(self.builder, tag_dispatch);
         const left_payload = c.LLVMBuildLoad2(self.builder, self.i64_type, left_payload_ptr, "left_payload");
         const right_payload = c.LLVMBuildLoad2(self.builder, self.i64_type, right_payload_ptr, "right_payload");
-        const is_float = c.LLVMBuildICmp(self.builder, c.LLVMIntEQ, left_tag, c.LLVMConstInt(self.i64_type, @backingInt(ir.ValueType.float), 0), "tag_is_float");
+        var payload_tag_index = [_]c.LLVMValueRef{c.LLVMConstInt(self.i64_type, 3, 0)};
+        const left_payload_tag_ptr = c.LLVMBuildGEP2(self.builder, self.i64_type, left_ptr, &payload_tag_index, 1, "left_payload_tag_ptr");
+        const left_payload_tag = c.LLVMBuildLoad2(self.builder, self.i64_type, left_payload_tag_ptr, "left_payload_tag");
+        const result_ok_tag: i64 = @as(i64, @backingInt(ir.ValueType.result)) + 100;
+        const result_err_tag: i64 = @as(i64, @backingInt(ir.ValueType.result)) + 101;
+        const is_result_ok = c.LLVMBuildICmp(self.builder, c.LLVMIntEQ, left_tag, c.LLVMConstInt(self.i64_type, @bitCast(result_ok_tag), 0), "tag_is_result_ok");
+        const is_result_err = c.LLVMBuildICmp(self.builder, c.LLVMIntEQ, left_tag, c.LLVMConstInt(self.i64_type, @bitCast(result_err_tag), 0), "tag_is_result_err");
+        const is_future_tag = c.LLVMBuildICmp(self.builder, c.LLVMIntEQ, left_tag, c.LLVMConstInt(self.i64_type, @backingInt(ir.ValueType.future), 0), "tag_is_future");
+        const is_result_or_future = c.LLVMBuildOr(self.builder, c.LLVMBuildOr(self.builder, is_result_ok, is_result_err, "tag_is_result"), is_future_tag, "tag_is_result_or_future");
+        const dispatch_tag = c.LLVMBuildSelect(self.builder, is_result_or_future, left_payload_tag, left_tag, "dispatch_tag");
+        const is_float = c.LLVMBuildICmp(self.builder, c.LLVMIntEQ, dispatch_tag, c.LLVMConstInt(self.i64_type, @backingInt(ir.ValueType.float), 0), "tag_is_float");
         const after_float_dispatch = c.LLVMAppendBasicBlockInContext(self.context, function, "after_float_dispatch");
         _ = c.LLVMBuildCondBr(self.builder, is_float, float_check, after_float_dispatch);
 
         c.LLVMPositionBuilderAtEnd(self.builder, after_float_dispatch);
-        const is_string = c.LLVMBuildICmp(self.builder, c.LLVMIntEQ, left_tag, c.LLVMConstInt(self.i64_type, @backingInt(ir.ValueType.string), 0), "tag_is_string");
+        const is_string = c.LLVMBuildICmp(self.builder, c.LLVMIntEQ, dispatch_tag, c.LLVMConstInt(self.i64_type, @backingInt(ir.ValueType.string), 0), "tag_is_string");
         const after_string_dispatch = c.LLVMAppendBasicBlockInContext(self.context, function, "after_string_dispatch");
         _ = c.LLVMBuildCondBr(self.builder, is_string, string_check, after_string_dispatch);
 
         c.LLVMPositionBuilderAtEnd(self.builder, after_string_dispatch);
-        const is_optional = c.LLVMBuildICmp(self.builder, c.LLVMIntEQ, left_tag, c.LLVMConstInt(self.i64_type, @backingInt(ir.ValueType.optional), 0), "tag_is_optional");
-        const is_union = c.LLVMBuildICmp(self.builder, c.LLVMIntEQ, left_tag, c.LLVMConstInt(self.i64_type, @backingInt(ir.ValueType.union_type), 0), "tag_is_union");
-        _ = c.LLVMBuildCondBr(self.builder, c.LLVMBuildOr(self.builder, is_optional, is_union, "tag_is_nested"), nested_check, bits_check);
+        const is_optional = c.LLVMBuildICmp(self.builder, c.LLVMIntEQ, dispatch_tag, c.LLVMConstInt(self.i64_type, @backingInt(ir.ValueType.optional), 0), "tag_is_optional");
+        const is_union = c.LLVMBuildICmp(self.builder, c.LLVMIntEQ, dispatch_tag, c.LLVMConstInt(self.i64_type, @backingInt(ir.ValueType.union_type), 0), "tag_is_union");
+        const is_nested_payload = c.LLVMBuildICmp(self.builder, c.LLVMIntEQ, dispatch_tag, c.LLVMConstInt(self.i64_type, @bitCast(result_ok_tag), 0), "tag_is_result_ok_payload");
+        const is_nested_payload_err = c.LLVMBuildICmp(self.builder, c.LLVMIntEQ, dispatch_tag, c.LLVMConstInt(self.i64_type, @bitCast(result_err_tag), 0), "tag_is_result_err_payload");
+        const is_nested_payload_future = c.LLVMBuildICmp(self.builder, c.LLVMIntEQ, dispatch_tag, c.LLVMConstInt(self.i64_type, @backingInt(ir.ValueType.future), 0), "tag_is_future_payload");
+        const is_nested = c.LLVMBuildOr(self.builder, c.LLVMBuildOr(self.builder, is_optional, is_union, "tag_is_nested_base"), c.LLVMBuildOr(self.builder, c.LLVMBuildOr(self.builder, is_nested_payload, is_nested_payload_err, "tag_is_result_payload"), is_nested_payload_future, "tag_is_nested_payload"), "tag_is_nested");
+        _ = c.LLVMBuildCondBr(self.builder, is_nested, nested_check, bits_check);
 
         c.LLVMPositionBuilderAtEnd(self.builder, float_check);
         const floats_match = c.LLVMBuildFCmp(self.builder, c.LLVMRealOEQ, c.LLVMBuildBitCast(self.builder, left_payload, self.f64_type, "left_float"), c.LLVMBuildBitCast(self.builder, right_payload, self.f64_type, "right_float"), "floats_match");
@@ -489,17 +507,21 @@ pub const LLVMCodeGen = struct {
         // instruction metadata selects the concrete operations on that carrier.
         const return_type = self.i64_type;
 
-        var param_types = try self.allocator.alloc(c.LLVMTypeRef, func.param_count);
+        const total_param_count = func.param_count + func.type_params.len * 2;
+        var param_types = try self.allocator.alloc(c.LLVMTypeRef, total_param_count);
         defer self.allocator.free(param_types);
 
         for (0..func.param_count) |i| {
             param_types[i] = self.i64_type;
         }
+        for (func.param_count..total_param_count) |i| {
+            param_types[i] = if ((i - func.param_count) % 2 == 0) self.i64_type else self.ptr_type;
+        }
 
         const func_type = c.LLVMFunctionType(
             return_type,
             param_types.ptr,
-            @intCast(func.param_count),
+            @intCast(total_param_count),
             0,
         );
 
@@ -514,6 +536,8 @@ pub const LLVMCodeGen = struct {
     fn generateFunction(self: *Self, func: Function) !void {
         const llvm_func = self.functions.get(func.name) orelse return error.FunctionNotFound;
         self.current_function = llvm_func;
+        self.current_type_params = func.type_params;
+        self.current_parameter_count = func.param_count;
 
         // Reset function-local state
         self.stack.clearRetainingCapacity();
@@ -686,6 +710,8 @@ pub const LLVMCodeGen = struct {
         }
 
         self.current_function = null;
+        self.current_type_params = &.{};
+        self.current_parameter_count = 0;
         self.current_entry_block = null;
     }
 
@@ -839,7 +865,7 @@ pub const LLVMCodeGen = struct {
             },
             .call => {
                 if (inst.string_data) |func_name| {
-                    try self.generateCall(func_name, inst.operand2, inst.operand3);
+                    try self.generateCall(func_name, inst.operand2, inst.operand3, inst.generic_type_args);
                 }
             },
             .ret => {
@@ -1035,7 +1061,7 @@ pub const LLVMCodeGen = struct {
                 const payload = self.toI64(self.stack.pop() orelse return error.StackUnderflow);
                 const payload_type = ir.decodeValueType(inst.operand3) orelse .null_type;
                 const malloc_function = self.functions.get("malloc").?;
-                var malloc_arguments = [_]c.LLVMValueRef{c.LLVMConstInt(self.i64_type, 24, 0)};
+                var malloc_arguments = [_]c.LLVMValueRef{c.LLVMConstInt(self.i64_type, 32, 0)};
                 const tagged_ptr = c.LLVMBuildCall2(
                     self.builder,
                     c.LLVMGlobalGetValueType(malloc_function),
@@ -1050,9 +1076,19 @@ pub const LLVMCodeGen = struct {
                 const tag_ptr = c.LLVMBuildGEP2(self.builder, self.i64_type, tagged_ptr, tag_index[0..].ptr, 1, "tag_ptr");
                 const payload_ptr = c.LLVMBuildGEP2(self.builder, self.i64_type, tagged_ptr, payload_index[0..].ptr, 1, "payload_ptr");
                 const descriptor_ptr = c.LLVMBuildGEP2(self.builder, self.i64_type, tagged_ptr, descriptor_index[0..].ptr, 1, "descriptor_ptr");
-                _ = c.LLVMBuildStore(self.builder, c.LLVMConstInt(self.i64_type, @backingInt(payload_type), 0), tag_ptr);
+                const type_descriptor = inst.string_data orelse "";
+                const generic_index = self.genericTypeParamIndex(type_descriptor);
+                const payload_tag = if (generic_index) |index|
+                    c.LLVMGetParam(self.current_function.?, @intCast(self.current_parameter_count + index * 2))
+                else
+                    c.LLVMConstInt(self.i64_type, @backingInt(payload_type), 0);
+                _ = c.LLVMBuildStore(self.builder, payload_tag, tag_ptr);
                 _ = c.LLVMBuildStore(self.builder, payload, payload_ptr);
-                _ = c.LLVMBuildStore(self.builder, c.LLVMBuildPtrToInt(self.builder, try self.createStringConstant(inst.string_data orelse "unknown"), self.i64_type, "descriptor_bits"), descriptor_ptr);
+                var payload_tag_index = [_]c.LLVMValueRef{c.LLVMConstInt(self.i64_type, 3, 0)};
+                const payload_tag_ptr = c.LLVMBuildGEP2(self.builder, self.i64_type, tagged_ptr, payload_tag_index[0..].ptr, 1, "payload_tag_ptr");
+                _ = c.LLVMBuildStore(self.builder, payload_tag, payload_tag_ptr);
+                const descriptor = try self.emitTypeDescriptor(inst.string_data orelse "unknown");
+                _ = c.LLVMBuildStore(self.builder, c.LLVMBuildPtrToInt(self.builder, descriptor, self.i64_type, "descriptor_bits"), descriptor_ptr);
                 try self.stack.append(self.allocator, tagged_ptr);
             },
             .optional_unwrap => {
@@ -1069,6 +1105,80 @@ pub const LLVMCodeGen = struct {
                 const is_null = c.LLVMBuildICmp(self.builder, c.LLVMIntEQ, tagged_value, c.LLVMConstInt(self.i64_type, 0, 0), "optional_is_null");
                 try self.stack.append(self.allocator, c.LLVMBuildZExt(self.builder, is_null, self.i64_type, "optional_is_null_ext"));
             },
+            .result_ok, .result_err, .future_wrap => {
+                const payload = self.toI64(self.stack.pop() orelse return error.StackUnderflow);
+                const payload_type = ir.decodeValueType(inst.operand3) orelse .null_type;
+                const malloc_function = self.functions.get("malloc").?;
+                var malloc_arguments = [_]c.LLVMValueRef{c.LLVMConstInt(self.i64_type, 32, 0)};
+                const tagged_ptr = c.LLVMBuildCall2(
+                    self.builder,
+                    c.LLVMGlobalGetValueType(malloc_function),
+                    malloc_function,
+                    &malloc_arguments,
+                    malloc_arguments.len,
+                    "tagged_value",
+                );
+                var tag_index = [_]c.LLVMValueRef{c.LLVMConstInt(self.i64_type, 0, 0)};
+                var payload_index = [_]c.LLVMValueRef{c.LLVMConstInt(self.i64_type, 1, 0)};
+                var descriptor_index = [_]c.LLVMValueRef{c.LLVMConstInt(self.i64_type, 2, 0)};
+                const tag_ptr = c.LLVMBuildGEP2(self.builder, self.i64_type, tagged_ptr, tag_index[0..].ptr, 1, "tag_ptr");
+                const payload_ptr = c.LLVMBuildGEP2(self.builder, self.i64_type, tagged_ptr, payload_index[0..].ptr, 1, "payload_ptr");
+                const descriptor_ptr = c.LLVMBuildGEP2(self.builder, self.i64_type, tagged_ptr, descriptor_index[0..].ptr, 1, "descriptor_ptr");
+                const tag_value: i64 = switch (inst.op) {
+                    .result_ok => @as(i64, @backingInt(ir.ValueType.result)) + 100,
+                    .result_err => @as(i64, @backingInt(ir.ValueType.result)) + 101,
+                    else => @backingInt(ir.ValueType.future),
+                };
+                _ = c.LLVMBuildStore(self.builder, c.LLVMConstInt(self.i64_type, @bitCast(tag_value), 0), tag_ptr);
+                _ = c.LLVMBuildStore(self.builder, payload, payload_ptr);
+                var payload_tag_index = [_]c.LLVMValueRef{c.LLVMConstInt(self.i64_type, 3, 0)};
+                const payload_tag_ptr = c.LLVMBuildGEP2(self.builder, self.i64_type, tagged_ptr, payload_tag_index[0..].ptr, 1, "payload_tag_ptr");
+                _ = c.LLVMBuildStore(self.builder, c.LLVMConstInt(self.i64_type, @backingInt(payload_type), 0), payload_tag_ptr);
+                const descriptor_name = switch (inst.op) {
+                    .result_ok => "ok",
+                    .result_err => "err",
+                    else => "future",
+                };
+                const descriptor = try self.createStringConstant(descriptor_name);
+                _ = c.LLVMBuildStore(self.builder, c.LLVMBuildPtrToInt(self.builder, descriptor, self.i64_type, "descriptor_bits"), descriptor_ptr);
+                try self.stack.append(self.allocator, tagged_ptr);
+            },
+            .result_is_err => {
+                const tagged_value = self.toI64(self.stack.pop() orelse return error.StackUnderflow);
+                const is_null = c.LLVMBuildICmp(self.builder, c.LLVMIntEQ, tagged_value, c.LLVMConstInt(self.i64_type, 0, 0), "result_is_null");
+                const tagged_ptr = c.LLVMBuildIntToPtr(self.builder, tagged_value, self.ptr_type, "tagged_ptr");
+                var tag_index = [_]c.LLVMValueRef{c.LLVMConstInt(self.i64_type, 0, 0)};
+                const tag_ptr = c.LLVMBuildGEP2(self.builder, self.i64_type, tagged_ptr, tag_index[0..].ptr, 1, "tag_ptr");
+                const tag = c.LLVMBuildLoad2(self.builder, self.i64_type, tag_ptr, "result_tag");
+                const err_tag: i64 = @as(i64, @backingInt(ir.ValueType.result)) + 101;
+                const is_err_tag = c.LLVMBuildICmp(self.builder, c.LLVMIntEQ, tag, c.LLVMConstInt(self.i64_type, @bitCast(err_tag), 0), "result_is_err_tag");
+                const is_err = c.LLVMBuildAnd(self.builder, c.LLVMBuildNot(self.builder, is_null, "result_not_null"), is_err_tag, "result_is_err");
+                try self.stack.append(self.allocator, c.LLVMBuildZExt(self.builder, is_err, self.i64_type, "result_is_err_ext"));
+            },
+            .result_unwrap_ok => {
+                const tagged_value = self.toI64(self.stack.pop() orelse return error.StackUnderflow);
+                const is_null = c.LLVMBuildICmp(self.builder, c.LLVMIntEQ, tagged_value, c.LLVMConstInt(self.i64_type, 0, 0), "result_is_null");
+                const tagged_ptr = c.LLVMBuildIntToPtr(self.builder, tagged_value, self.ptr_type, "tagged_ptr");
+                var tag_index = [_]c.LLVMValueRef{c.LLVMConstInt(self.i64_type, 0, 0)};
+                const tag_ptr = c.LLVMBuildGEP2(self.builder, self.i64_type, tagged_ptr, tag_index[0..].ptr, 1, "tag_ptr");
+                const tag = c.LLVMBuildLoad2(self.builder, self.i64_type, tag_ptr, "result_tag");
+                const ok_tag: i64 = @as(i64, @backingInt(ir.ValueType.result)) + 100;
+                const is_ok_tag = c.LLVMBuildICmp(self.builder, c.LLVMIntEQ, tag, c.LLVMConstInt(self.i64_type, @bitCast(ok_tag), 0), "result_is_ok_tag");
+                const is_err = c.LLVMBuildOr(self.builder, is_null, c.LLVMBuildNot(self.builder, is_ok_tag, "result_not_ok"), "result_is_err");
+                try self.emitRuntimeGuardWithMessage(is_err, "Cannot unwrap err result!");
+                var payload_index = [_]c.LLVMValueRef{c.LLVMConstInt(self.i64_type, 1, 0)};
+                const payload_ptr = c.LLVMBuildGEP2(self.builder, self.i64_type, tagged_ptr, payload_index[0..].ptr, 1, "payload_ptr");
+                try self.stack.append(self.allocator, c.LLVMBuildLoad2(self.builder, self.i64_type, payload_ptr, "result_ok_payload"));
+            },
+            .future_unwrap => {
+                const tagged_value = self.toI64(self.stack.pop() orelse return error.StackUnderflow);
+                const is_null = c.LLVMBuildICmp(self.builder, c.LLVMIntEQ, tagged_value, c.LLVMConstInt(self.i64_type, 0, 0), "future_is_null");
+                try self.emitRuntimeGuardWithMessage(is_null, "Cannot await null future!");
+                const tagged_ptr = c.LLVMBuildIntToPtr(self.builder, tagged_value, self.ptr_type, "tagged_ptr");
+                var payload_index = [_]c.LLVMValueRef{c.LLVMConstInt(self.i64_type, 1, 0)};
+                const payload_ptr = c.LLVMBuildGEP2(self.builder, self.i64_type, tagged_ptr, payload_index[0..].ptr, 1, "payload_ptr");
+                try self.stack.append(self.allocator, c.LLVMBuildLoad2(self.builder, self.i64_type, payload_ptr, "future_payload"));
+            },
             .type_check => {
                 const checked_value = self.stack.pop() orelse return error.StackUnderflow;
                 const actual_type = ir.decodeValueType(inst.operand3);
@@ -1077,10 +1187,16 @@ pub const LLVMCodeGen = struct {
                     2 => actual_type == .float,
                     3 => actual_type == .string,
                     4 => actual_type == .bool,
+                    12 => actual_type == .result,
+                    13 => actual_type == .future,
                     else => false,
                 };
                 const negate = inst.operand2 != 0;
-                if (actual_type == .optional or actual_type == .union_type) {
+                if (inst.operand1 == 10 or inst.operand1 == 11) {
+                    const static_matches = inst.operand1 == 10;
+                    const result = if (negate) !static_matches else static_matches;
+                    try self.stack.append(self.allocator, c.LLVMConstInt(self.i64_type, if (result) 1 else 0, 0));
+                } else if (actual_type == .optional or actual_type == .union_type or actual_type == .result or actual_type == .future) {
                     const tagged_value = self.toI64(checked_value);
                     const target_tag: i64 = switch (inst.operand1) {
                         1 => @backingInt(ir.ValueType.int),
@@ -1092,6 +1208,8 @@ pub const LLVMCodeGen = struct {
                         7 => @backingInt(ir.ValueType.null_type),
                         8 => @backingInt(ir.ValueType.optional),
                         9 => @backingInt(ir.ValueType.union_type),
+                        12 => @as(i64, @backingInt(ir.ValueType.result)) + 100,
+                        13 => @backingInt(ir.ValueType.future),
                         else => -1,
                     };
                     const type_check_function = self.functions.get("elba_tagged_is_type").?;
@@ -1358,8 +1476,8 @@ pub const LLVMCodeGen = struct {
         const left_type = ir.decodeBinaryLeft(type_metadata);
         const right_type = ir.decodeBinaryRight(type_metadata);
 
-        const left_is_tagged = left_type == .optional or left_type == .union_type;
-        const right_is_tagged = right_type == .optional or right_type == .union_type;
+        const left_is_tagged = left_type == .optional or left_type == .union_type or left_type == .result or left_type == .future;
+        const right_is_tagged = right_type == .optional or right_type == .union_type or right_type == .result or right_type == .future;
         const cmp = if ((left_is_tagged or right_is_tagged) and (op == .eq or op == .neq)) blk: {
             const equality_function = self.functions.get("elba_tagged_equal").?;
             var arguments = [_]c.LLVMValueRef{ self.toI64(left_value), self.toI64(right_value) };
@@ -1438,7 +1556,84 @@ pub const LLVMCodeGen = struct {
         try self.stack.append(self.allocator, result);
     }
 
-    fn generateCall(self: *Self, func_name: []const u8, arg_count: i64, type_metadata: i64) !void {
+    fn genericTypeParamIndex(self: *Self, descriptor: []const u8) ?usize {
+        const name = if (std.mem.startsWith(u8, descriptor, "$")) descriptor[1..] else descriptor;
+        for (self.current_type_params, 0..) |type_param, index| {
+            if (std.mem.eql(u8, name, type_param)) return index;
+        }
+        return null;
+    }
+
+    fn emitTypeDescriptor(self: *Self, descriptor: []const u8) !c.LLVMValueRef {
+        if (self.genericTypeParamIndex(descriptor)) |index| {
+            return c.LLVMGetParam(
+                self.current_function.?,
+                @intCast(self.current_parameter_count + index * 2 + 1),
+            );
+        }
+        const template = try ir.genericDescriptorTemplate(self.allocator, descriptor, self.current_type_params);
+        if (template == null) return try self.createStringConstant(descriptor);
+        const value = template.?;
+        defer value.deinit(self.allocator);
+
+        const format = try self.createStringConstant(value.format);
+        const snprintf_function = self.functions.get("snprintf") orelse return error.FunctionNotFound;
+        const argument_count = value.type_param_indices.len + 3;
+        const arguments = try self.allocator.alloc(c.LLVMValueRef, argument_count);
+        defer self.allocator.free(arguments);
+        arguments[0] = c.LLVMConstNull(self.ptr_type);
+        arguments[1] = c.LLVMConstInt(self.i64_type, 0, 0);
+        arguments[2] = format;
+        for (value.type_param_indices, 0..) |param_index, index| {
+            arguments[index + 3] = c.LLVMGetParam(
+                self.current_function.?,
+                @intCast(self.current_parameter_count + param_index * 2 + 1),
+            );
+        }
+        const length = c.LLVMBuildCall2(
+            self.builder,
+            c.LLVMGlobalGetValueType(snprintf_function),
+            snprintf_function,
+            arguments.ptr,
+            @intCast(arguments.len),
+            "type_descriptor_length",
+        );
+        const size = c.LLVMBuildAdd(
+            self.builder,
+            length,
+            c.LLVMConstInt(self.i64_type, 1, 0),
+            "type_descriptor_size",
+        );
+        const malloc_function = self.functions.get("malloc") orelse return error.FunctionNotFound;
+        var malloc_arguments = [_]c.LLVMValueRef{size};
+        const buffer = c.LLVMBuildCall2(
+            self.builder,
+            c.LLVMGlobalGetValueType(malloc_function),
+            malloc_function,
+            &malloc_arguments,
+            malloc_arguments.len,
+            "type_descriptor",
+        );
+        arguments[0] = buffer;
+        arguments[1] = size;
+        _ = c.LLVMBuildCall2(
+            self.builder,
+            c.LLVMGlobalGetValueType(snprintf_function),
+            snprintf_function,
+            arguments.ptr,
+            @intCast(arguments.len),
+            "type_descriptor_format",
+        );
+        return buffer;
+    }
+
+    fn generateCall(
+        self: *Self,
+        func_name: []const u8,
+        arg_count: i64,
+        type_metadata: i64,
+        type_args: []const ir.GenericTypeArg,
+    ) !void {
         const argument_type = ir.decodeValueType(type_metadata);
         // Handle built-in functions
         if (std.mem.eql(u8, func_name, "println")) {
@@ -1663,13 +1858,27 @@ pub const LLVMCodeGen = struct {
         // Regular function call
         const llvm_func = self.functions.get(func_name) orelse return error.UndefinedFunction;
 
-        var args = try self.allocator.alloc(c.LLVMValueRef, @intCast(arg_count));
+        const regular_arg_count: usize = @intCast(arg_count);
+        const total_arg_count = regular_arg_count + type_args.len * 2;
+        var args = try self.allocator.alloc(c.LLVMValueRef, total_arg_count);
         defer self.allocator.free(args);
 
-        var i: usize = @intCast(arg_count);
+        var i: usize = regular_arg_count;
         while (i > 0) {
             i -= 1;
             args[i] = self.toI64(self.stack.pop() orelse return error.StackUnderflow);
+        }
+        for (type_args, 0..) |type_arg, index| {
+            const metadata_offset = regular_arg_count + index * 2;
+            if (self.genericTypeParamIndex(type_arg.descriptor)) |generic_index| {
+                args[metadata_offset] = c.LLVMGetParam(
+                    self.current_function.?,
+                    @intCast(self.current_parameter_count + generic_index * 2),
+                );
+            } else {
+                args[metadata_offset] = c.LLVMConstInt(self.i64_type, @backingInt(type_arg.value_type), 0);
+            }
+            args[metadata_offset + 1] = try self.emitTypeDescriptor(type_arg.descriptor);
         }
 
         const result = c.LLVMBuildCall2(
@@ -1677,7 +1886,7 @@ pub const LLVMCodeGen = struct {
             c.LLVMGlobalGetValueType(llvm_func),
             llvm_func,
             args.ptr,
-            @intCast(arg_count),
+            @intCast(total_arg_count),
             "call",
         );
 

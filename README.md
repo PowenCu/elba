@@ -38,6 +38,9 @@ Elba is a statically-typed programming language designed for clarity, performanc
 - ✅ Generic functions and structs with type parameters
 - ✅ Optional types (`T?`) for null safety
 - ✅ Union types (`A | B | C`)
+- ✅ Result types (`Result<T, E>`) with `ok`/`err` and `?` error propagation
+- ✅ Async functions returning `Future<T>` with `await`
+- ✅ Closures with lexical capture and named-function aliases
 - ✅ Type aliases for better code documentation
 - ✅ Functions, recursion, and generic calls
 - ✅ Checked 64-bit integer arithmetic and exact integer exponentiation

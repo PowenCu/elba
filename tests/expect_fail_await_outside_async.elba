@@ -1,0 +1,9 @@
+async fn fetch_value(value: int) -> int {
+    value
+}
+
+fn run() -> int {
+    await fetch_value(1)
+}
+
+println(int_to_str(run()));

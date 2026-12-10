@@ -1,0 +1,16 @@
+async fn fetch_value(value: int) -> int {
+    value + 1
+}
+
+async fn compute_total() -> int {
+    let first: int = await fetch_value(20);
+    let second: int = await fetch_value(1);
+    first + second
+}
+
+async fn main_async() -> int {
+    await compute_total()
+}
+
+println(int_to_str(await main_async()));
+println(bool_to_str(fetch_value(41) is Future<int>));

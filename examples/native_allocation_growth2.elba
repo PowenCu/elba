@@ -1,0 +1,24 @@
+struct Node {
+    value: int;
+    label: str;
+}
+
+let accumulated: str = "";
+let count: int = 0;
+
+while (count < 3000) {
+    accumulated = str_concat(accumulated, "x");
+    count = count + 1;
+}
+
+let nodes: []Node = [];
+let index: int = 0;
+while (index < 500) {
+    nodes = array_push(nodes, Node { value: index; label: int_to_str(index) });
+    index = index + 1;
+}
+
+println(int_to_str(str_len(accumulated)));
+println(int_to_str(array_len(nodes)));
+println(int_to_str(nodes[499].value));
+println(nodes[499].label);

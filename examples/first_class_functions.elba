@@ -1,0 +1,14 @@
+fn add_one(value: int) -> int {
+    value + 1
+}
+
+fn apply_local_alias(value: int) -> int {
+    let operation = add_one;
+    let alias = operation;
+    alias(value)
+}
+
+let operation = add_one;
+let alias = operation;
+println(int_to_str(alias(41)));
+println(int_to_str(apply_local_alias(8)));

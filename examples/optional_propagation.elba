@@ -1,0 +1,20 @@
+fn maybe_value(value: int) -> int? {
+    if (value < 0) {
+        return null;
+    }
+    value
+}
+
+fn increment_if_present(value: int) -> int? {
+    let present: int = maybe_value(value)?;
+    present + 1
+}
+
+fn forward<T>(value: T?) -> T? {
+    value?
+}
+
+println(bool_to_str(increment_if_present(-1) == null));
+println(int_to_str(increment_if_present(4)!));
+println(int_to_str(forward<int>(8)!));
+println(bool_to_str(forward<int>(null) == null));

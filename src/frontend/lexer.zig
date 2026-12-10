@@ -32,6 +32,9 @@ pub const Token = struct {
         struct_kw,
         is_kw,
         not_kw,
+        as_kw,
+        async_kw,
+        await_kw,
         type_kw,
         take_kw,
         from_kw,
@@ -221,6 +224,12 @@ pub const Lexer = struct {
                     .is_kw
                 else if (std.mem.eql(u8, text, "not"))
                     .not_kw
+                else if (std.mem.eql(u8, text, "as"))
+                   .as_kw
+                else if (std.mem.eql(u8, text, "async"))
+                    .async_kw
+                else if (std.mem.eql(u8, text, "await"))
+                    .await_kw
                 else if (std.mem.eql(u8, text, "type"))
                     .type_kw
                 else if (std.mem.eql(u8, text, "take"))

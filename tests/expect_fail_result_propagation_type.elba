@@ -1,0 +1,10 @@
+fn parse_positive(value: int) -> Result<int, str> {
+    ok(value)
+}
+
+fn double_positive(value: int) -> Result<int, bool> {
+    let parsed: int = parse_positive(value)?;
+    ok(parsed * 2)
+}
+
+println(int_to_str(double_positive(2)!));

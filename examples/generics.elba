@@ -23,16 +23,16 @@ struct Pair<A, B> {
     }
 }
 
-// Generic Result type
-struct Result<T, E> {
+// Generic Outcome type (named Outcome because Result is the builtin result type)
+struct Outcome<T, E> {
     ok: T?;
     err: E?;
-    
-    fn is_ok(self: Result<T, E>) -> bool {
+
+    fn is_ok(self: Outcome<T, E>) -> bool {
         self.ok != null
     }
-    
-    fn is_err(self: Result<T, E>) -> bool {
+
+    fn is_err(self: Outcome<T, E>) -> bool {
         self.err != null
     }
 }
@@ -56,13 +56,13 @@ const swapped: Pair<str, int> = pair.swap();
 println(str_concat("Swapped first: ", swapped.first));
 println(str_concat("Swapped second: ", int_to_str(swapped.second)));
 
-// Result example
-const success: Result<int, str> = Result<int, str> { ok: 42; err: null };
+// Outcome example
+const success: Outcome<int, str> = Outcome<int, str> { ok: 42; err: null };
 if (success.is_ok()) {
-    println("Result is OK!");
+    println("Outcome is OK!");
 }
 
-const failure: Result<int, str> = Result<int, str> { ok: null; err: "Error occurred" };
+const failure: Outcome<int, str> = Outcome<int, str> { ok: null; err: "Error occurred" };
 if (failure.is_err()) {
-    println("Result has error!");
+    println("Outcome has error!");
 }

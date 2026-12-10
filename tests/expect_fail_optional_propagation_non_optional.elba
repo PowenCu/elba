@@ -1,0 +1,4 @@
+fn invalid_propagation() -> int? {
+    const value: int = 1;
+    value?
+}

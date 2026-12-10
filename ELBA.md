@@ -29,7 +29,7 @@ const_decl  ::= "const" IDENT ( ":" type )? "=" expr ";"
 
 let_decl    ::= "let" IDENT ( ":" type )? "=" expr ";"
 
-fn_decl     ::= "fn" IDENT type_params? "(" param_list? ")" ( "->" type )? block
+fn_decl     ::= "async"? "fn" IDENT type_params? "(" param_list? ")" ( "->" type )? block
 
 struct_decl ::= "struct" IDENT type_params? "{" struct_member* "}"
 
@@ -83,6 +83,8 @@ base_type   ::= "int"
               | "str"
               | "bool"
               | "[" "]" base_type       (* array type:  []int, []str, … *)
+              | "Result" "<" type "," type ">"   (* builtin result type *)
+              | "Future" "<" type ">"            (* builtin future type *)
               | IDENT type_args?        (* user-defined / generic instance *)
 
 type_args   ::= "<" type ( "," type )* ">"
@@ -119,6 +121,7 @@ power       ::= unary ( "**" power )?      (* right-associative *)
 
 unary       ::= "!" unary
               | "-" unary
+              | "await" unary
               | postfix
 
 postfix     ::= primary ( postfix_op )*
@@ -127,6 +130,7 @@ postfix_op  ::= "." IDENT "(" arg_list? ")"   (* method call *)
               | "." IDENT                       (* field access *)
               | "[" expr "]"                    (* array index  *)
               | "!"                              (* optional unwrap *)
+              | "?"                              (* optional/result propagation *)
 
 primary     ::= INT_LIT
               | FLOAT_LIT
@@ -134,6 +138,8 @@ primary     ::= INT_LIT
               | "true" | "false"
               | "null"
               | IDENT type_args? "{" field_init_list "}"   (* struct init *)
+              | "ok" "(" expr ")"                          (* result ok   *)
+              | "err" "(" expr ")"                         (* result err  *)
               | IDENT type_args? "(" arg_list? ")"         (* fn call     *)
               | IDENT                                       (* variable    *)
               | "(" expr ")"
@@ -162,7 +168,8 @@ match_expr  ::= "match" "(" expr ")" "{" match_arm ( "," match_arm )* ","? "}"
 
 match_arm   ::= pattern "=>" expr
 
-pattern     ::= "_"                              (* wildcard *)
+pattern     ::= "is" type ( "as" IDENT )?        (* type test / payload binding *)
+              | "_"                              (* wildcard *)
               | IDENT                             (* binding *)
               | signed_int ( ".." signed_int )? (* integer literal / range *)
               | signed_float                     (* float literal *)
@@ -175,7 +182,12 @@ signed_float ::= "-"? FLOAT_LIT
 ```
 
 Integer ranges choose their direction from their bounds: `1..5` increments and `5..1` decrements. Adding `=` includes the final bound. `break;` and `continue;` always target the nearest enclosing loop.
-Match arms are checked in source order. Boolean matches may omit a catch-all after covering both values, and integer matches may omit one when their literal/range union covers the full signed 64-bit domain. Other subject types currently require a wildcard or binding catch-all.
+Match arms are checked in source order. `is Type` tests a value's runtime type, and `is Type as name` binds the matching value in that arm. Boolean matches may omit a catch-all after covering both values, integer matches may omit one when their literal/range union covers the full signed 64-bit domain, union matches may cover each member with type patterns, and optional matches may cover the payload type plus `null`. Other subject types require a wildcard, binding, or matching type-pattern catch-all.
+Inside a function returning an optional type, postfix `?` propagates `null` from an optional expression and unwraps its payload otherwise. The expression must be optional, and its payload must be compatible with the enclosing function's optional return type. Inside a function returning `Result<T, E>`, postfix `?` on a `Result` expression returns the error value unchanged when it is an `err`, and unwraps the `ok` payload otherwise; the result's error type must be compatible with the enclosing function's error type.
+
+`ok(payload)` and `err(payload)` build `Result` values. The unconstrained side of a freshly built value is compatible with any result type whose other side matches, so `ok(42)` may be returned from a function declared `-> Result<int, str>`.
+
+An `async fn` declaration returns `Future<T>` where `T` is its declared return type. Calling an async function executes it eagerly and returns a completed future; `await future` unwraps the completed value. `await` is valid inside async functions and at the top level, and requires a `Future` operand. Async generic functions are not supported. `Result` and `Future` are builtin type names and shadow user-defined structs with those names in type position.
 
 ---
 
@@ -213,7 +225,8 @@ WHITESPACE  ::= [ \t\r\n]+            (* ignored *)
 const   let     fn      return  break   continue
 struct  type
 if      else    while   for     in      match
-true    false   null    is      not
+true    false   null    is      not     as
+async   await
 int     float   str     bool
 take    from
 ```
@@ -250,8 +263,8 @@ take    from
 | 7 | `+` `-` | Left |
 | 8 | `*` `/` `%` | Left |
 | 9 | `**` | Right |
-| 10 | `!` `-` (prefix unary) | Right |
-| 11 | `.field` `.method()` `[index]` postfix `!` | Left |
+| 10 | `!` `-` `await` (prefix unary) | Right |
+| 11 | `.field` `.method()` `[index]` postfix `!` `?` | Left |
 | 12 (highest) | literals, identifiers, `()`, blocks | — |
 
 ---
@@ -260,7 +273,7 @@ take    from
 
 | Category | Signatures |
 |----------|------------|
-| Output | `print(int | float | str | bool) -> unit`, `println(int | float | str | bool) -> unit` |
+| Output | `print(value) -> unit`, `println(value) -> unit` (scalars and recursively nested printable arrays/structs; optional and union values are excluded) |
 | Strings | `str_len(str) -> int`, `str_concat(str, str) -> str`, `str_substring(str, int, int) -> str` |
 | String helpers | `str_split(str, str) -> []str`, `str_trim(str) -> str`, `str_contains(str, str) -> bool` |
 | Parsing | `str_to_int(str) -> int`, `str_to_float(str) -> float` |
@@ -284,6 +297,8 @@ Substring and array-slice end indices are exclusive. `str_split` treats its deli
 - **`is` / `is not`:** Type-check expressions and always evaluate to `bool`. Array checks compare the complete element type, including nested arrays and aliases. Example: `x is int`, `rows is [][]int`.
 - **Optional and union values:** `T?` is the nullable form and may contain `null`; `A | B` contains one listed non-null payload. `null` is not implicitly a member of a union.
 - **Optional operations:** `value!` unwraps a present optional and fails at runtime for `null`. `value ?? fallback` evaluates and returns the fallback only when `value` is `null`.
+- **Result operations:** `ok(payload)` / `err(payload)` build `Result<T, E>` values. Postfix `?` propagates the error unchanged from a result-returning function. Results compare by side and payload value.
+- **Async:** `async fn` calls return `Future<T>`; execution is eager (no scheduler or suspension). `await` unwraps a completed future and is valid inside async functions and at the top level.
 - **Equality:** Arrays and structs compare recursively by value. Optional and union equality compares both the active payload type and its value.
 - **`for` loops:** Support arrays and integer ranges. Ranges may be ascending or descending and may use an inclusive end (`..=`).
 - **Negative number literals:** Represented as unary negation applied to a positive literal (e.g., `0 - 5` or `-5`). There is no standalone negative integer token.

@@ -16,6 +16,22 @@ pub fn printValue(value: Value) void {
         .bool => |val| std.debug.print("{}", .{val}),
         .unit => std.debug.print("()", .{}),
         .null_value => std.debug.print("null", .{}),
+        .function_ref => |name| std.debug.print("<function {s}>", .{name}),
+        .result_ok => |payload| {
+            std.debug.print("ok(", .{});
+            printValue(payload.*);
+            std.debug.print(")", .{});
+        },
+        .result_err => |payload| {
+            std.debug.print("err(", .{});
+            printValue(payload.*);
+            std.debug.print(")", .{});
+        },
+        .future => |payload| {
+            std.debug.print("future(", .{});
+            printValue(payload.*);
+            std.debug.print(")", .{});
+        },
         .struct_instance => |instance| {
             std.debug.print("{s} {{", .{instance.type_name});
             var it = instance.fields.iterator();

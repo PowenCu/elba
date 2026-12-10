@@ -1,0 +1,69 @@
+fn classify(value: int) -> int {
+    match (value) {
+        0 => 100,
+        1..3 => 200,
+        _ => 300
+    }
+}
+
+fn accumulate(limit: int) -> int {
+    let total: int = 0;
+    let index: int = 0;
+    while (index < limit) {
+        total = total + classify(index);
+        if (index == 2) {
+            total = total + 5;
+        } else {
+            total = total + 1;
+        }
+        index = index + 1;
+    }
+    total
+}
+
+fn early_exit_scan(limit: int) -> int {
+    let index: int = 0;
+    let seen: int = 0;
+    while (index < limit) {
+        if (index == 3) {
+            return seen * 10 + index;
+        }
+        seen = seen + classify(index);
+        index = index + 1;
+    }
+    seen
+}
+
+fn nested_with_match(limit: int) -> int {
+    let outer: int = 0;
+    let total: int = 0;
+    while (outer < limit) {
+        let inner: int = 0;
+        while (inner < 3) {
+            total = total + match (inner) {
+                0 => outer,
+                1 => outer * 10,
+                _ => outer * 100
+            };
+            inner = inner + 1;
+        }
+        outer = outer + 1;
+    }
+    total
+}
+
+fn value_across_loop(base: int, limit: int) -> int {
+    let index: int = 0;
+    let running: int = base;
+    while (index < limit) {
+        running = running + index;
+        index = index + 1;
+    }
+    running * 2 + base
+}
+
+println(int_to_str(accumulate(4)));
+println(int_to_str(early_exit_scan(10)));
+println(int_to_str(early_exit_scan(2)));
+println(int_to_str(nested_with_match(3)));
+println(int_to_str(value_across_loop(7, 4)));

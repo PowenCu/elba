@@ -62,6 +62,10 @@ $verified = 0
 
 try {
     $fixtures = Get-ChildItem -LiteralPath $testsDir -Filter $Filter | Sort-Object Name
+    if ($fixtures.Count -eq 0) {
+        Write-Host "No expected-failure fixtures found matching pattern $Filter in $testsDir" -ForegroundColor Red
+        exit 1
+    }
     foreach ($fixture in $fixtures) {
         Write-Host -NoNewline ("{0,-42}" -f $fixture.Name)
 

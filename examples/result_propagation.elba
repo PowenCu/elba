@@ -1,0 +1,15 @@
+fn parse_positive(value: int) -> Result<int, str> {
+    if (value < 0) {
+        return err("negative");
+    }
+    ok(value)
+}
+
+fn double_positive(value: int) -> Result<int, str> {
+    let parsed: int = parse_positive(value)?;
+    ok(parsed * 2)
+}
+
+println(bool_to_str(double_positive(21) == ok(42)));
+println(bool_to_str(double_positive(-3) == err("negative")));
+println(bool_to_str(parse_positive(7) == ok(7)));

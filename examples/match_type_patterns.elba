@@ -1,0 +1,21 @@
+let integer_value: int | str = 42;
+let string_value: int | str = "Elba";
+
+const integer_result: str = match (integer_value) {
+    is int as number => int_to_str(number),
+    is str as word => word
+};
+const string_result: str = match (string_value) {
+    is int as number => int_to_str(number),
+    is str as word => word
+};
+
+let optional_value: int? = 7;
+const optional_result: str = match (optional_value) {
+    is int as number => int_to_str(number),
+    null => "none"
+};
+
+println(integer_result);
+println(string_result);
+println(optional_result);

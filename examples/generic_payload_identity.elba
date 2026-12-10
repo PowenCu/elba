@@ -1,0 +1,27 @@
+struct Box<T> {
+    value: T;
+}
+
+fn wrap<T>(value: T) -> T | str {
+    value
+}
+
+fn maybe_wrap<T>(value: T) -> T? {
+    value
+}
+
+let int_box: Box<int> | str = wrap<Box<int>>(Box<int> { value: 7 });
+let str_box: Box<str> | str = wrap<Box<str>>(Box<str> { value: "seven" });
+let plain: int | str = wrap<int>(7);
+
+println(bool_to_str(int_box is Box<int>));
+println(bool_to_str(int_box is not Box<str>));
+println(bool_to_str(str_box is Box<str>));
+println(bool_to_str(str_box is not Box<int>));
+println(bool_to_str(plain is int));
+println(bool_to_str(int_box == wrap<Box<int>>(Box<int> { value: 7 })));
+println(bool_to_str(str_box == wrap<Box<str>>(Box<str> { value: "seven" })));
+
+let opt_box: Box<int>? = maybe_wrap<Box<int>>(Box<int> { value: 9 });
+println(bool_to_str(opt_box != null));
+println(int_to_str(opt_box!.value));

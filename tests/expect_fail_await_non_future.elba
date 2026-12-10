@@ -1,0 +1,5 @@
+async fn run() -> int {
+    await 42
+}
+
+println(int_to_str(await run()));

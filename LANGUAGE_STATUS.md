@@ -7,26 +7,31 @@ This file separates working language behavior from syntax or IR operations that 
 - Checked integer arithmetic, exact integer power, mixed numeric coercion, float arithmetic, comparisons, boolean operators, and precedence for typed scalar expressions
 - `const` and `let`, assignment, lexical block scope, and recursive calls
 - `if`/`else`, `while`, array `for`, ascending/descending integer-range `for`, and nearest-loop `break`/`continue`
-- Functions, early returns, recursion, and generic functions with concrete call-site scalar/array return representations
+- Functions, early returns, recursion, inferred named-function aliases with indirect call syntax, and generic functions with concrete call-site scalar/array return representations plus direct generic tagged optional/union payloads
 - Arrays, recursively context-typed empty literals in expected-type and unambiguous tagged-payload positions, exact `is []T` identity, checked indexing, mutable element assignment, length-based iteration, functional push/pop/slice helpers, typed scalar element loads, and recursive structural equality
 - Struct construction, field access, mutable field assignment, methods, generic structs, concrete scalar field/method representations (including `Box<float>`-style instances), and recursive structural equality
 - String literals, supported escapes, value equality, concatenation, substring bounds, split/trim/search, scalar printing, parsing, formatting, and numeric conversions
 - Numeric `abs`/`min`/`max`, square root, floor, and ceiling
-- Match subjects including computed expressions and calls; signed integer/float, string, boolean, and null literals; integer ranges; wildcard arms; variable capture; and exhaustive boolean/full-`i64` interval analysis
+- Match subjects including computed expressions and calls; signed integer/float, string, boolean, and null literals; integer ranges; wildcard and variable-binding arms; `is Type` runtime type patterns with optional payload binding; and exhaustive boolean/full-`i64`, union-member, and optional-payload coverage
 - Primitive `is` / `is not` checks plus concrete struct and generic-instance checks for tagged union payloads
-- Type aliases, tagged optional/union storage with distinct `null` and zero-bit payloads, postfix optional unwrap, lazy null coalescing, optional/union equality, selective imports, full imports, and stdlib imports
+- Type aliases, tagged optional/union storage with distinct `null` and zero-bit payloads, postfix optional unwrap and optional-return propagation, lazy null coalescing, optional/union equality, selective imports, full imports, and stdlib imports
+- `Result<T, E>` values built with `ok(payload)` / `err(payload)`, postfix `?` error propagation from result-returning functions (the error value is returned unchanged), and result equality across all backends
+- `async fn` declarations returning `Future<T>`, `await` inside async functions (and at top level), and `is Future<T>` checks; async calls execute eagerly and `await` unwraps the completed future
 
 The full AST test corpus also has matching IR-interpreter output. Native C/LLVM parity is enforced for the programs in `examples/`.
 
 ## Partial or not yet implemented
 
-- String, float, optional, and union matches still require a catch-all arm. Type-destructuring patterns and union-variant exhaustiveness are not implemented.
-- Tagged unions retain precise primitive, user-struct, and concrete generic-instance payload identity. Type-pattern destructuring is not yet available for binding a tagged payload inside `match`.
-- Generic code uses type erasure in IR/native code. Concrete call-site scalar and array results retain their representation, but tagged optional/union values constructed inside generic function bodies do not yet carry a monomorphized payload descriptor.
+- String and float matches still require a catch-all arm. Nested type-destructuring patterns are not implemented; `is Type as name` binds the matched value directly.
+- Tagged unions retain precise primitive, user-struct, and concrete generic-instance payload identity, including generic-instance payloads produced by generic functions (`generic_payload_identity.elba`). Type patterns can test and bind these payloads in matches, with union-member exhaustiveness checked across all backends.
+- Generic tagged optional/union payloads use runtime type descriptors and scalar tags across IR, C, and LLVM. Nested descriptors such as `Box<T>?` are covered by the `generic_nested_tagged_values.elba` parity regression.
 - Typed IR metadata preserves scalar arithmetic and call representations through literals, locals, parameters, generic call-site results, struct fields, array indexing, and tagged optional/union boundaries.
-- All registered builtins have AST, IR, C, and LLVM lowering. Output is intentionally limited to `int`, `float`, `str`, and `bool`; aggregate pretty-printing is interpreter-only and not part of the typed language surface.
-- LLVM control-flow joins spill live simulated-stack values through entry-block slots and require consistent stack depths on incoming edges. The parity corpus covers nested value branches, early returns, and loop-containing argument expressions; less common CFG shapes still need dedicated coverage.
-- First-class functions, closures, async behavior, and exception-style error propagation are not language features yet.
+- All registered builtins have AST, IR, C, and LLVM lowering. Scalars and recursively nested arrays/structs whose fields are printable have cross-backend output parity, including directly instantiated generic fields. Optional and union values are not yet printable.
+- LLVM control-flow joins spill live simulated-stack values through entry-block slots and require consistent stack depths on incoming edges. The parity corpus covers nested value branches, early returns, loop-containing argument expressions, matches inside loops, early exits from nested loops, and values carried across loop joins (`llvm_control_flow_joins.elba`, `llvm_join_stress.elba`).
+- Nested named functions capture lexical values at declaration time and can be stored in direct local aliases and invoked across the AST, IR, C, and LLVM backends. Captures are immutable within the closure; function values are not comparable and cannot be passed, returned, or stored in aggregates. Anonymous closures and explicit function-type annotations are not implemented.
+- Async execution is eager: an `async fn` call runs to completion immediately and returns a completed `Future<T>`; there is no scheduler, suspension, or concurrency. Async generic functions are rejected. `Result` and `Future` are builtin type names and shadow user-defined structs with those names in type position.
+- Postfix `?` propagates optional nulls and result errors. Result values are not printable, and `ok()`/`err()` payloads are not pattern-matchable beyond whole-value `is Result<...>` checks.
+- Native memory ownership is process-lifetime: the C backend tracks allocations and frees them at exit, while the LLVM backend relies on OS reclamation at exit. See the runtime memory ownership section in [DEVELOPMENT.md](DEVELOPMENT.md).
 
 ## Verification
 

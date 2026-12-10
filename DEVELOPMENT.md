@@ -123,6 +123,24 @@ pwsh -File ./benchmark_examples.ps1
 6. **Backends**: Add to C codegen, LLVM codegen, etc.
 7. **Tests**: Add test files in `tests/`
 
+## Runtime Memory Ownership
+
+Native backends use a process-lifetime allocation model; there is no per-value
+freeing or garbage collection.
+
+- **C backend**: every allocation goes through `elba_malloc`, which records the
+  pointer in a growable registry. `elba_cleanup` frees all registered pointers
+  and runs via `atexit` and on runtime-error exits. Allocation failure is fatal.
+- **LLVM backend**: allocations use raw `malloc` and are intentionally not
+  tracked or freed; the operating system reclaims memory when the process
+  exits. Long-running or embedding use is therefore not supported.
+- **Interpreters**: the AST and IR interpreters allocate through the caller's
+  allocator (arena-backed in the CLI/REPL), so memory lives as long as the
+  execution environment.
+
+`examples/native_allocation_growth.elba` is the regression test for registry
+growth under many allocations across all backends.
+
 ## Performance Considerations
 
 - **IR Interpreter and LLVM Backend**: Performance depends on workload; no verified relative speedup is published.

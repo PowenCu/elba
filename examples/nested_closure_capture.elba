@@ -1,0 +1,12 @@
+fn make_adder(base: int) -> int {
+    let offset = 2;
+    fn add(value: int) -> int {
+        base + offset + value
+    }
+
+    let operation = add;
+    offset = offset + 3;
+    add(4) + operation(2) + operation(3)
+}
+
+println(int_to_str(make_adder(40)));

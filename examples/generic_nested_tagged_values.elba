@@ -1,0 +1,15 @@
+struct Box<T> {
+    value: T;
+}
+
+fn make_optional_box<T>(value: Box<T>) -> Box<T>? {
+    value
+}
+
+let original: Box<int> = Box<int> { value: 42 };
+let wrapped: Box<int>? = make_optional_box<int>(original);
+let direct: Box<int>? = original;
+
+println(bool_to_str(wrapped == direct));
+println(bool_to_str(wrapped! == original));
+println(bool_to_str(wrapped! is Box<int>));

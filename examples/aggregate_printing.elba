@@ -1,0 +1,34 @@
+let integers: []int = [1, 2, 3];
+let decimals: []float = [1.5, 2.25];
+let words: []str = ["Elba", "prints", "arrays"];
+let flags: []bool = [true, false];
+let matrix: [][]int = [[1, 2], [], [3]];
+
+struct Summary {
+    enabled: bool;
+    count: int;
+    label: str;
+}
+
+struct Box<T> {
+    value: T;
+}
+
+struct Nested {
+    values: []int;
+}
+
+let summary: Summary = Summary { enabled: true; count: 3; label: "ready" };
+let boxed: Box<float> = Box<float> { value: 2.5 };
+let boxed_array: Box<[]int> = Box<[]int> { value: [6, 7] };
+let nested: Nested = Nested { values: [4, 5] };
+
+println(integers);
+println(decimals);
+println(words);
+println(flags);
+println(matrix);
+println(summary);
+println(boxed);
+println(boxed_array);
+println(nested);

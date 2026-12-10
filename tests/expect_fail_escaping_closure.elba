@@ -1,0 +1,12 @@
+fn make_function() -> int {
+    let value = 4;
+    let operation = {
+        fn add_one(input: int) -> int {
+            value + input
+        }
+        add_one
+    };
+    operation(2)
+}
+
+println(int_to_str(make_function()));

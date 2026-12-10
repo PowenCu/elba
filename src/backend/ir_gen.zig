@@ -11,6 +11,16 @@ pub const IrGenerator = struct {
         break_base: usize,
         continue_base: usize,
     };
+    const ClosureTarget = struct {
+        name: []const u8,
+        captures: []const []const u8 = &.{},
+        capture_types: []const ir.ValueType = &.{},
+    };
+    const CaptureParameter = struct {
+        source_name: []const u8,
+        parameter_name: []const u8,
+        typ: Type,
+    };
 
     allocator: std.mem.Allocator,
     builder: ir.Builder,
@@ -28,6 +38,10 @@ pub const IrGenerator = struct {
     variable_declared_types: std.StringHashMap(Type), // variable -> declared/inferred aggregate type
     function_struct_returns: std.StringHashMap([]const u8), // function -> struct name
     variable_value_types: std.StringHashMap(ir.ValueType), // variable -> primitive/runtime representation
+    variable_function_targets: std.StringHashMap(ClosureTarget), // local function value -> lifted target and captures
+    captured_variable_targets: std.StringHashMap([]const u8), // captured source name -> lifted parameter name
+    closure_capture_name_lists: std.ArrayList([]const []const u8),
+    closure_capture_type_lists: std.ArrayList([]const ir.ValueType),
     function_value_returns: std.StringHashMap(ir.ValueType), // function -> primitive/runtime representation
     function_return_types: std.StringHashMap(Type), // function -> declared return type template
     function_parameter_types: std.StringHashMap([]const Type), // function -> declared parameter types
@@ -37,6 +51,9 @@ pub const IrGenerator = struct {
     temp_counter: usize,
     expected_value_type: ?Type,
     current_return_type: ?Type,
+    current_async_function: bool = false,
+    lexical_block_depth: usize,
+    allocated_result_types: std.ArrayList(*Type),
 
     pub fn init(allocator: std.mem.Allocator) IrGenerator {
         return .{
@@ -56,6 +73,10 @@ pub const IrGenerator = struct {
             .variable_declared_types = std.StringHashMap(Type).init(allocator),
             .function_struct_returns = std.StringHashMap([]const u8).init(allocator),
             .variable_value_types = std.StringHashMap(ir.ValueType).init(allocator),
+            .variable_function_targets = std.StringHashMap(ClosureTarget).init(allocator),
+            .captured_variable_targets = std.StringHashMap([]const u8).init(allocator),
+            .closure_capture_name_lists = std.ArrayList([]const []const u8).initCapacity(allocator, 0) catch unreachable,
+            .closure_capture_type_lists = std.ArrayList([]const ir.ValueType).initCapacity(allocator, 0) catch unreachable,
             .function_value_returns = std.StringHashMap(ir.ValueType).init(allocator),
             .function_return_types = std.StringHashMap(Type).init(allocator),
             .function_parameter_types = std.StringHashMap([]const Type).init(allocator),
@@ -65,10 +86,16 @@ pub const IrGenerator = struct {
             .temp_counter = 0,
             .expected_value_type = null,
             .current_return_type = null,
+            .lexical_block_depth = 0,
+            .allocated_result_types = std.ArrayList(*Type).initCapacity(allocator, 0) catch unreachable,
         };
     }
 
     pub fn deinit(self: *IrGenerator) void {
+        for (self.allocated_result_types.items) |type_ptr| {
+            self.allocator.destroy(type_ptr);
+        }
+        self.allocated_result_types.deinit(self.allocator);
         self.builder.deinit();
         self.functions.deinit(self.allocator);
         self.break_stack.deinit(self.allocator);
@@ -81,6 +108,12 @@ pub const IrGenerator = struct {
         self.variable_declared_types.deinit();
         self.function_struct_returns.deinit();
         self.variable_value_types.deinit();
+        self.variable_function_targets.deinit();
+        self.captured_variable_targets.deinit();
+        for (self.closure_capture_name_lists.items) |captures| self.allocator.free(captures);
+        self.closure_capture_name_lists.deinit(self.allocator);
+        for (self.closure_capture_type_lists.items) |types| self.allocator.free(types);
+        self.closure_capture_type_lists.deinit(self.allocator);
         self.function_value_returns.deinit();
         self.function_return_types.deinit();
         var parameter_type_iter = self.function_parameter_types.iterator();
@@ -129,6 +162,10 @@ pub const IrGenerator = struct {
         return valueTypeFromType(self.resolveAlias(typ));
     }
 
+    fn functionTarget(self: *IrGenerator, name: []const u8) []const u8 {
+        return if (self.variable_function_targets.get(name)) |target| target.name else name;
+    }
+
     fn arrayElementValueTypeForType(self: *IrGenerator, typ: Type) ?ir.ValueType {
         const resolved = self.resolveAlias(typ);
         if (resolved != .array) return null;
@@ -147,6 +184,9 @@ pub const IrGenerator = struct {
             .optional => .optional,
             .user_type, .generic_instance => .struct_type,
             .union_type => .union_type,
+            .function => .function,
+            .result => .result,
+            .future => .future,
             .generic_param, .unknown => .void,
         };
     }
@@ -242,6 +282,19 @@ pub const IrGenerator = struct {
                 }
                 try list.append(self.allocator, '>');
             },
+            .function => try list.appendSlice(self.allocator, "function"),
+            .result => |result_type| {
+                try list.appendSlice(self.allocator, "result<");
+                try self.appendTypeDescriptor(list, result_type.ok_type.*);
+                try list.append(self.allocator, ',');
+                try self.appendTypeDescriptor(list, result_type.err_type.*);
+                try list.append(self.allocator, '>');
+            },
+            .future => |inner| {
+                try list.appendSlice(self.allocator, "future<");
+                try self.appendTypeDescriptor(list, inner.*);
+                try list.append(self.allocator, '>');
+            },
             .unknown => try list.appendSlice(self.allocator, "unknown"),
         }
     }
@@ -252,6 +305,198 @@ pub const IrGenerator = struct {
         try self.appendTypeDescriptor(&descriptor, typ);
         const index = try self.builder.internString(descriptor.items);
         return self.builder.string_list.items[index];
+    }
+
+    fn emitFunctionCall(
+        self: *IrGenerator,
+        name: []const u8,
+        argument_count: i64,
+        argument_type: i64,
+        type_args: []const Type,
+    ) !void {
+        if (type_args.len == 0) {
+            try self.builder.emitWithString(.call, name, argument_count, argument_type);
+            return;
+        }
+
+        const runtime_type_args = try self.allocator.alloc(ir.GenericTypeArg, type_args.len);
+        defer self.allocator.free(runtime_type_args);
+        for (type_args, 0..) |typ, index| {
+            runtime_type_args[index] = .{
+                .descriptor = try self.typeDescriptor(typ),
+                .value_type = self.valueTypeForType(typ),
+            };
+        }
+        try self.builder.emitCallWithTypeArgs(name, argument_count, argument_type, runtime_type_args);
+    }
+
+    fn emitPrintText(self: *IrGenerator, text: []const u8) !void {
+        try self.builder.emitWithString(.load_const_str, text, 0, 0);
+        try self.emitFunctionCall("print", 1, ir.encodeValueType(.string), &.{});
+        try self.builder.emit(.pop, 0, 0, 0);
+    }
+
+    fn emitPrintVariable(self: *IrGenerator, name: []const u8, value_type: ir.ValueType) !void {
+        try self.builder.emitWithString(.load_var, name, 0, 0);
+        try self.emitFunctionCall("print", 1, ir.encodeValueType(value_type), &.{});
+        try self.builder.emit(.pop, 0, 0, 0);
+    }
+
+    fn emitArrayPrint(
+        self: *IrGenerator,
+        expression: *const Expr,
+        element_type: Type,
+        newline: bool,
+    ) !void {
+        const array_name = try self.nextTempName("print_array");
+        try self.genExpr(expression);
+        try self.builder.emitWithString(.store_var, array_name, 0, 0);
+        try self.emitArrayPrintValue(array_name, element_type);
+        if (newline) try self.emitPrintText("\n");
+        try self.builder.emit(.load_null, 0, 0, 0);
+    }
+
+    fn emitArrayPrintValue(
+        self: *IrGenerator,
+        array_name: []const u8,
+        element_type: Type,
+    ) error{OutOfMemory}!void {
+        const length_name = try self.nextTempName("print_length");
+        const index_name = try self.nextTempName("print_index");
+        const element_name = try self.nextTempName("print_element");
+
+        try self.builder.emitWithString(.load_var, array_name, 0, 0);
+        try self.emitFunctionCall("array_len", 1, ir.encodeValueType(.array), &.{});
+        try self.builder.emitWithString(.store_var, length_name, 0, 0);
+        try self.builder.emit(.load_const_int, 0, 0, 0);
+        try self.builder.emitWithString(.store_var, index_name, 0, 0);
+        try self.emitPrintText("[");
+
+        const loop_start = self.builder.position();
+        try self.builder.emitWithString(.load_var, index_name, 0, 0);
+        try self.builder.emitWithString(.load_var, length_name, 0, 0);
+        try self.builder.emit(.lt, 0, 0, ir.encodeBinaryTypes(.int, .int));
+        const loop_exit = self.builder.position();
+        try self.builder.emit(.jump_if_false, 0, 0, 0);
+
+        try self.builder.emitWithString(.load_var, index_name, 0, 0);
+        try self.builder.emit(.load_const_int, 0, 0, 0);
+        try self.builder.emit(.gt, 0, 0, ir.encodeBinaryTypes(.int, .int));
+        const first_element = self.builder.position();
+        try self.builder.emit(.jump_if_false, 0, 0, 0);
+        try self.emitPrintText(", ");
+        self.builder.patchJump(first_element, self.builder.position());
+
+        try self.builder.emitWithString(.load_var, array_name, 0, 0);
+        try self.builder.emitWithString(.load_var, index_name, 0, 0);
+        try self.builder.emit(.array_get, 0, 0, 0);
+        try self.builder.emitWithString(.store_var, element_name, 0, 0);
+        try self.emitPrintValueFromVariable(element_name, element_type, true);
+
+        try self.builder.emitWithString(.load_var, index_name, 0, 0);
+        try self.builder.emit(.load_const_int, 1, 0, 0);
+        try self.builder.emit(.add, 0, 0, ir.encodeBinaryTypes(.int, .int));
+        try self.builder.emitWithString(.store_var, index_name, 0, 0);
+        try self.builder.emit(.jump, @intCast(loop_start), 0, 0);
+
+        self.builder.patchJump(loop_exit, self.builder.position());
+        try self.emitPrintText("]");
+    }
+
+    fn emitStructPrint(
+        self: *IrGenerator,
+        expression: *const Expr,
+        typ: Type,
+        newline: bool,
+    ) !void {
+        const value_name = try self.nextTempName("print_struct");
+        try self.genExpr(expression);
+        try self.builder.emitWithString(.store_var, value_name, 0, 0);
+        try self.emitStructPrintValue(value_name, typ);
+        if (newline) try self.emitPrintText("\n");
+        try self.builder.emit(.load_null, 0, 0, 0);
+    }
+
+    fn emitStructPrintValue(
+        self: *IrGenerator,
+        value_name: []const u8,
+        typ: Type,
+    ) error{OutOfMemory}!void {
+        const instance = structInstanceFromType(self.resolveAlias(typ)) orelse unreachable;
+        const field_names = self.struct_types.get(instance.name) orelse unreachable;
+        const field_types = self.struct_field_types.get(instance.name) orelse unreachable;
+        const type_params = self.struct_type_params.get(instance.name) orelse &.{};
+        const sorted_names = try self.allocator.dupe([]const u8, field_names);
+        defer self.allocator.free(sorted_names);
+        std.mem.sort([]const u8, sorted_names, {}, structFieldNameLessThan);
+
+        try self.emitPrintText(instance.name);
+        try self.emitPrintText(" {");
+        for (sorted_names, 0..) |name, index| {
+            if (index > 0) try self.emitPrintText(", ");
+            try self.emitPrintText(name);
+            try self.emitPrintText(": ");
+            var field_index: ?usize = null;
+            var declaration_index: ?usize = null;
+            for (field_names, 0..) |declared_name, declared_index| {
+                if (std.mem.eql(u8, declared_name, name)) {
+                    field_index = try self.builder.getFieldIndex(instance.name, name);
+                    declaration_index = declared_index;
+                    break;
+                }
+            }
+            const resolved_field_type = resolvedTopLevelType(
+                field_types[declaration_index orelse unreachable],
+                type_params,
+                instance.type_args,
+            );
+            const field_type = self.resolveAlias(resolved_field_type);
+            const field_value_name = try self.nextTempName("print_field");
+            try self.builder.emitWithString(.load_var, value_name, 0, 0);
+            try self.builder.emit(.field_get, @intCast(field_index orelse unreachable), 0, 0);
+            try self.builder.emitWithString(.store_var, field_value_name, 0, 0);
+            try self.emitPrintValueFromVariable(field_value_name, field_type, true);
+        }
+        try self.emitPrintText("}");
+    }
+
+    fn emitPrintValueFromVariable(
+        self: *IrGenerator,
+        value_name: []const u8,
+        typ: Type,
+        nested: bool,
+    ) error{OutOfMemory}!void {
+        const resolved = self.resolveAlias(typ);
+        switch (resolved) {
+            .int, .float, .bool => try self.emitPrintVariable(value_name, self.valueTypeForType(resolved)),
+            .string => {
+                if (nested) try self.emitPrintText("\"");
+                try self.emitPrintVariable(value_name, .string);
+                if (nested) try self.emitPrintText("\"");
+            },
+            .array => |element_type| try self.emitArrayPrintValue(value_name, element_type.*),
+            .user_type, .generic_instance => try self.emitStructPrintValue(value_name, resolved),
+            else => unreachable,
+        }
+    }
+
+    fn canPrintAggregateType(self: *IrGenerator, typ: Type, depth: usize) bool {
+        if (depth >= 32) return false;
+        const resolved = self.resolveAlias(typ);
+        if (resolved == .int or resolved == .float or resolved == .string or resolved == .bool) return true;
+        if (resolved == .array) return self.canPrintAggregateType(resolved.array.*, depth + 1);
+        const instance = structInstanceFromType(resolved) orelse return false;
+        const field_types = self.struct_field_types.get(instance.name) orelse return false;
+        const type_params = self.struct_type_params.get(instance.name) orelse &.{};
+        for (field_types) |field_type| {
+            const concrete_type = resolvedTopLevelType(field_type, type_params, instance.type_args);
+            if (!self.canPrintAggregateType(concrete_type, depth + 1)) return false;
+        }
+        return true;
+    }
+
+    fn structFieldNameLessThan(_: void, left: []const u8, right: []const u8) bool {
+        return std.mem.lessThan(u8, left, right);
     }
 
     fn uniqueUnionPayloadForValueType(self: *IrGenerator, target_type: Type, value_type: ?ir.ValueType) ?Type {
@@ -322,6 +567,16 @@ pub const IrGenerator = struct {
                 const resolved = self.resolveAlias(typ);
                 break :blk if (resolved == .optional) structInstanceFromType(self.resolveAlias(resolved.optional.*)) else null;
             } else null,
+            .optional_propagate => |optional_expr| if (self.exprDeclaredType(optional_expr)) |typ| blk: {
+                const resolved = self.resolveAlias(typ);
+                break :blk if (resolved == .optional) structInstanceFromType(self.resolveAlias(resolved.optional.*)) else null;
+            } else null,
+            .result_ok => |payload_expr| self.structInstanceFromExpr(payload_expr),
+            .result_err => |payload_expr| self.structInstanceFromExpr(payload_expr),
+            .await_expr => |future_expr| if (self.exprDeclaredType(future_expr)) |typ| blk: {
+                const resolved = self.resolveAlias(typ);
+                break :blk if (resolved == .future) structInstanceFromType(self.resolveAlias(resolved.future.*)) else null;
+            } else null,
             .optional_coalesce => |coalesce| self.structInstanceFromExpr(coalesce.fallback),
             else => null,
         };
@@ -361,10 +616,11 @@ pub const IrGenerator = struct {
             else
                 null,
             .fn_call => |call| blk: {
-                if (std.mem.eql(u8, call.name, "str_split")) break :blk .string;
-                if ((std.mem.eql(u8, call.name, "array_push") or
-                    std.mem.eql(u8, call.name, "array_pop") or
-                    std.mem.eql(u8, call.name, "array_slice")) and call.arguments.len > 0)
+                const target = self.functionTarget(call.name);
+                if (std.mem.eql(u8, target, "str_split")) break :blk .string;
+                if ((std.mem.eql(u8, target, "array_push") or
+                    std.mem.eql(u8, target, "array_pop") or
+                    std.mem.eql(u8, target, "array_slice")) and call.arguments.len > 0)
                 {
                     break :blk self.arrayElementValueType(call.arguments[0]);
                 }
@@ -372,12 +628,22 @@ pub const IrGenerator = struct {
                     const resolved = self.resolveAlias(return_type);
                     if (resolved == .array) break :blk self.valueTypeForType(resolved.array.*);
                 }
-                break :blk self.function_array_returns.get(call.name);
+                break :blk self.function_array_returns.get(target);
             },
             .if_expr => |if_expr| self.arrayElementValueType(if_expr.then_block),
             .optional_unwrap => |optional_expr| if (self.exprDeclaredType(optional_expr)) |typ| blk: {
                 const resolved = self.resolveAlias(typ);
                 break :blk if (resolved == .optional) arrayElementValueTypeFromType(resolved.optional.*) else null;
+            } else null,
+            .optional_propagate => |optional_expr| if (self.exprDeclaredType(optional_expr)) |typ| blk: {
+                const resolved = self.resolveAlias(typ);
+                break :blk if (resolved == .optional) arrayElementValueTypeFromType(resolved.optional.*) else null;
+            } else null,
+            .result_ok => |payload_expr| self.arrayElementValueType(payload_expr),
+            .result_err => |payload_expr| self.arrayElementValueType(payload_expr),
+            .await_expr => |future_expr| if (self.exprDeclaredType(future_expr)) |typ| blk: {
+                const resolved = self.resolveAlias(typ);
+                break :blk if (resolved == .future) arrayElementValueTypeFromType(resolved.future.*) else null;
             } else null,
             .optional_coalesce => |coalesce| self.arrayElementValueType(coalesce.fallback),
             .block => |block| if (block.return_expr) |return_expr| self.arrayElementValueType(return_expr) else null,
@@ -396,10 +662,10 @@ pub const IrGenerator = struct {
                 if (context.typ != .array) break :blk null;
                 break :blk resolvedTopLevelType(context.typ.array.*, context.params, context.args);
             } else null,
-            .fn_call => |call| if (self.function_return_types.get(call.name)) |typ| blk: {
+            .fn_call => |call| if (self.function_return_types.get(self.functionTarget(call.name))) |typ| blk: {
                 const resolved = resolvedTopLevelType(
                     typ,
-                    self.function_type_params.get(call.name) orelse &.{},
+                    self.function_type_params.get(self.functionTarget(call.name)) orelse &.{},
                     call.type_args,
                 );
                 break :blk if (resolved == .array) resolved.array.* else null;
@@ -461,14 +727,24 @@ pub const IrGenerator = struct {
                 const resolved = self.resolveAlias(typ);
                 break :blk if (resolved == .optional) self.valueTypeForType(resolved.optional.*) else null;
             } else null,
+            .optional_propagate => |optional_expr| if (self.exprDeclaredType(optional_expr)) |typ| blk: {
+                const resolved = self.resolveAlias(typ);
+                break :blk if (resolved == .optional) self.valueTypeForType(resolved.optional.*) else null;
+            } else null,
+            .result_ok => .result,
+            .result_err => .result,
+            .await_expr => |future_expr| if (self.exprDeclaredType(future_expr)) |typ| blk: {
+                const resolved = self.resolveAlias(typ);
+                break :blk if (resolved == .future) self.valueTypeForType(resolved.future.*) else null;
+            } else null,
             .optional_coalesce => |coalesce| self.exprValueType(coalesce.fallback),
             .block => |block| if (block.return_expr) |return_expr| self.exprValueType(return_expr) else .void,
             .if_expr => |if_expr| self.exprValueType(if_expr.then_block),
             .while_expr, .for_expr, .assignment, .field_assignment, .array_assignment => .void,
             .match_expr => |match_expr| if (match_expr.arms.len > 0) self.exprValueType(match_expr.arms[0].body) else null,
-            .fn_call => |call| self.builtinReturnType(call.name, call.arguments) orelse blk: {
+            .fn_call => |call| self.builtinReturnType(self.functionTarget(call.name), call.arguments) orelse blk: {
                 const declared_type = self.exprDeclaredType(expr) orelse
-                    break :blk self.function_value_returns.get(call.name);
+                    break :blk self.function_value_returns.get(self.functionTarget(call.name));
                 const value_type = self.valueTypeForType(declared_type);
                 break :blk if (value_type == .void) null else value_type;
             },
@@ -501,10 +777,10 @@ pub const IrGenerator = struct {
             .bool_literal => .bool,
             .null_literal => .unknown,
             .variable => |name| self.variable_declared_types.get(name),
-            .fn_call => |call| if (self.function_return_types.get(call.name)) |return_type|
+            .fn_call => |call| if (self.function_return_types.get(self.functionTarget(call.name))) |return_type|
                 resolvedTopLevelType(
                     return_type,
-                    self.function_type_params.get(call.name) orelse &.{},
+                    self.function_type_params.get(self.functionTarget(call.name)) orelse &.{},
                     call.type_args,
                 )
             else
@@ -536,6 +812,32 @@ pub const IrGenerator = struct {
             .optional_unwrap => |optional_expr| if (self.exprDeclaredType(optional_expr)) |typ| blk: {
                 const resolved = self.resolveAlias(typ);
                 break :blk if (resolved == .optional) self.resolveAlias(resolved.optional.*) else null;
+            } else null,
+            .optional_propagate => |optional_expr| if (self.exprDeclaredType(optional_expr)) |typ| blk: {
+                const resolved = self.resolveAlias(typ);
+                break :blk if (resolved == .optional) self.resolveAlias(resolved.optional.*) else null;
+            } else null,
+            .result_ok => |payload_expr| if (self.exprDeclaredType(payload_expr)) |payload_type| blk: {
+                const ok_type = self.allocator.create(Type) catch break :blk null;
+                ok_type.* = payload_type;
+                self.allocated_result_types.append(self.allocator, ok_type) catch break :blk null;
+                const err_type = self.allocator.create(Type) catch break :blk null;
+                err_type.* = .unknown;
+                self.allocated_result_types.append(self.allocator, err_type) catch break :blk null;
+                break :blk Type{ .result = .{ .ok_type = ok_type, .err_type = err_type } };
+            } else null,
+            .result_err => |payload_expr| if (self.exprDeclaredType(payload_expr)) |payload_type| blk: {
+                const ok_type = self.allocator.create(Type) catch break :blk null;
+                ok_type.* = .unknown;
+                self.allocated_result_types.append(self.allocator, ok_type) catch break :blk null;
+                const err_type = self.allocator.create(Type) catch break :blk null;
+                err_type.* = payload_type;
+                self.allocated_result_types.append(self.allocator, err_type) catch break :blk null;
+                break :blk Type{ .result = .{ .ok_type = ok_type, .err_type = err_type } };
+            } else null,
+            .await_expr => |future_expr| if (self.exprDeclaredType(future_expr)) |typ| blk: {
+                const resolved = self.resolveAlias(typ);
+                break :blk if (resolved == .future) self.resolveAlias(resolved.future.*) else null;
             } else null,
             .optional_coalesce => |coalesce| self.exprDeclaredType(coalesce.fallback),
             .block => |block| if (block.return_expr) |return_expr| self.exprDeclaredType(return_expr) else .unit,
@@ -629,6 +931,8 @@ pub const IrGenerator = struct {
             .unit => 7,
             .optional => 8,
             .union_type => 9,
+            .result => 12,
+            .future => 13,
             else => 0,
         };
     }
@@ -942,6 +1246,8 @@ pub const IrGenerator = struct {
         parameters: []Stmt.Parameter,
         return_type: Type,
         body: *const Expr,
+        captures: []const CaptureParameter,
+        is_async: bool,
     ) !void {
         const saved_instructions = try self.stashInstructions();
         var restored_instructions = false;
@@ -972,6 +1278,20 @@ pub const IrGenerator = struct {
             self.variable_value_types = saved_value_types;
         }
 
+        const saved_function_targets = self.variable_function_targets;
+        self.variable_function_targets = std.StringHashMap(ClosureTarget).init(self.allocator);
+        defer {
+            self.variable_function_targets.deinit();
+            self.variable_function_targets = saved_function_targets;
+        }
+
+        const saved_captured_targets = self.captured_variable_targets;
+        self.captured_variable_targets = std.StringHashMap([]const u8).init(self.allocator);
+        defer {
+            self.captured_variable_targets.deinit();
+            self.captured_variable_targets = saved_captured_targets;
+        }
+
         const saved_array_element_types = self.variable_array_element_types;
         self.variable_array_element_types = std.StringHashMap(ir.ValueType).init(self.allocator);
         defer {
@@ -989,13 +1309,23 @@ pub const IrGenerator = struct {
                 try self.variable_array_element_types.put(param.name, element_type);
             }
         }
+        for (captures) |capture| {
+            try self.variable_declared_types.put(capture.source_name, self.resolveAlias(capture.typ));
+            try self.variable_value_types.put(capture.source_name, self.valueTypeForType(capture.typ));
+            try self.captured_variable_targets.put(capture.source_name, capture.parameter_name);
+        }
 
+        const saved_current_function = self.current_function;
         self.current_function = name;
-        defer self.current_function = null;
+        defer self.current_function = saved_current_function;
 
         const saved_return_type = self.current_return_type;
         self.current_return_type = return_type;
         defer self.current_return_type = saved_return_type;
+
+        const saved_async_function = self.current_async_function;
+        self.current_async_function = is_async;
+        defer self.current_async_function = saved_async_function;
 
         const saved_expected_type = self.expected_value_type;
         self.expected_value_type = return_type;
@@ -1003,6 +1333,9 @@ pub const IrGenerator = struct {
         self.expected_value_type = saved_expected_type;
         if (body.* == .block and body.block.return_expr != null) {
             try self.emitTaggedWrap(return_type, self.exprDeclaredType(body), self.exprValueType(body));
+        }
+        if (self.current_async_function) {
+            try self.builder.emit(.future_wrap, 0, 0, ir.encodeValueType(self.valueTypeForType(return_type)));
         }
         try self.builder.emit(.ret, 0, 0, 0);
 
@@ -1066,7 +1399,7 @@ pub const IrGenerator = struct {
             .string => |string_value| try self.builder.emitWithString(.load_const_str, string_value, 0, 0),
             .bool => |bool_value| try self.builder.emit(.load_const_bool, if (bool_value) 1 else 0, 0, 0),
             .unit, .null_value => try self.builder.emit(.load_null, 0, 0, 0),
-            .struct_instance, .array => unreachable,
+            .struct_instance, .array, .function_ref, .result_ok, .result_err, .future => unreachable,
         }
     }
 
@@ -1080,6 +1413,9 @@ pub const IrGenerator = struct {
             .null_value => .null_type,
             .struct_instance => .struct_type,
             .array => .array,
+            .function_ref => .function,
+            .result_ok, .result_err => .result,
+            .future => .future,
         };
     }
 
@@ -1087,19 +1423,32 @@ pub const IrGenerator = struct {
     pub fn genStmt(self: *IrGenerator, stmt: *const Stmt) !void {
         switch (stmt.*) {
             .const_decl, .let_decl => |decl| {
+                const function_target = if (decl.value.* == .variable) blk: {
+                    const referenced_name = decl.value.variable;
+                    if (self.variable_function_targets.get(referenced_name)) |target| break :blk target;
+                    if (self.function_return_types.contains(referenced_name)) {
+                        break :blk ClosureTarget{ .name = referenced_name };
+                    }
+                    break :blk null;
+                } else null;
                 // Evaluate the value
                 const saved_expected_type = self.expected_value_type;
                 self.expected_value_type = decl.type_annotation;
                 try self.genExpr(decl.value);
                 self.expected_value_type = saved_expected_type;
+                _ = self.captured_variable_targets.remove(decl.name);
                 if (decl.type_annotation) |annotation| {
                     try self.emitTaggedWrap(annotation, self.exprDeclaredType(decl.value), self.exprValueType(decl.value));
                 }
                 // Store to variable
                 try self.builder.emitWithString(.store_var, decl.name, 0, 0);
+                if (function_target) |target| try self.variable_function_targets.put(decl.name, target);
                 try self.trackVariableDeclaredType(decl);
                 try self.trackVariableStructType(decl);
                 try self.trackVariableValueType(decl);
+                if (function_target != null) {
+                    try self.variable_value_types.put(decl.name, .function);
+                }
                 try self.trackVariableArrayElementType(decl);
             },
             .expr_stmt => |expr| {
@@ -1108,17 +1457,86 @@ pub const IrGenerator = struct {
                 try self.builder.emit(.pop, 0, 0, 0);
             },
             .fn_decl => |decl| {
-                try self.function_return_types.put(decl.name, decl.return_type);
-                try self.registerParameterTypes(decl.name, decl.parameters);
-                try self.function_type_params.put(decl.name, decl.type_params);
-                if (self.structNameForType(decl.return_type)) |struct_name| {
-                    try self.function_struct_returns.put(decl.name, struct_name);
+                const is_closure = self.current_function != null or self.lexical_block_depth > 0;
+                var captures = try std.ArrayList(CaptureParameter).initCapacity(self.allocator, self.variable_declared_types.count());
+                defer captures.deinit(self.allocator);
+                if (is_closure) {
+                    var captured_iter = self.variable_declared_types.iterator();
+                    while (captured_iter.next()) |entry| {
+                        var shadows_parameter = false;
+                        for (decl.parameters) |parameter| {
+                            if (std.mem.eql(u8, parameter.name, entry.key_ptr.*)) {
+                                shadows_parameter = true;
+                                break;
+                            }
+                        }
+                        if (shadows_parameter or self.variable_function_targets.contains(entry.key_ptr.*)) continue;
+                        const typ = self.resolveAlias(entry.value_ptr.*);
+                        if (typ == .function or typ == .unknown) continue;
+                        const hidden_name = try self.nextTempName("capture");
+                        try captures.append(self.allocator, .{
+                            .source_name = entry.key_ptr.*,
+                            .parameter_name = hidden_name,
+                            .typ = typ,
+                        });
+                    }
                 }
-                try self.function_value_returns.put(decl.name, self.valueTypeForType(decl.return_type));
-                if (self.arrayElementValueTypeForType(decl.return_type)) |element_type| {
-                    try self.function_array_returns.put(decl.name, element_type);
+
+                const target_name = if (is_closure)
+                    try self.nextTempName("closure_fn")
+                else
+                    decl.name;
+                const lifted_parameters = try self.allocator.alloc(Stmt.Parameter, captures.items.len + decl.parameters.len);
+                defer self.allocator.free(lifted_parameters);
+                for (captures.items, 0..) |capture, index| {
+                    lifted_parameters[index] = .{ .name = capture.parameter_name, .typ = capture.typ };
                 }
-                try self.generateFunction(decl.name, decl.type_params, decl.parameters, decl.return_type, decl.body);
+                @memcpy(lifted_parameters[captures.items.len..], decl.parameters);
+
+                const effective_return_type: Type = if (decl.is_async) blk: {
+                    const inner_type = try self.allocator.create(Type);
+                    inner_type.* = decl.return_type;
+                    try self.allocated_result_types.append(self.allocator, inner_type);
+                    break :blk Type{ .future = inner_type };
+                } else decl.return_type;
+                try self.function_return_types.put(target_name, effective_return_type);
+                try self.registerParameterTypes(target_name, lifted_parameters);
+                try self.function_type_params.put(target_name, decl.type_params);
+                if (self.structNameForType(effective_return_type)) |struct_name| {
+                    try self.function_struct_returns.put(target_name, struct_name);
+                }
+                try self.function_value_returns.put(target_name, self.valueTypeForType(effective_return_type));
+                if (self.arrayElementValueTypeForType(effective_return_type)) |element_type| {
+                    try self.function_array_returns.put(target_name, element_type);
+                }
+                const capture_names = try self.allocator.alloc([]const u8, captures.items.len);
+                errdefer self.allocator.free(capture_names);
+                const capture_types = try self.allocator.alloc(ir.ValueType, captures.items.len);
+                errdefer self.allocator.free(capture_types);
+                for (captures.items, 0..) |capture, index| {
+                    const captured_source = self.captured_variable_targets.get(capture.source_name) orelse capture.source_name;
+                    const capture_temp = try self.nextTempName("closure_capture");
+                    try self.builder.emitWithString(.load_var, captured_source, 0, 0);
+                    try self.builder.emitWithString(.store_var, capture_temp, 0, 0);
+                    capture_names[index] = capture_temp;
+                    capture_types[index] = self.valueTypeForType(capture.typ);
+                }
+                try self.closure_capture_name_lists.append(self.allocator, capture_names);
+                try self.closure_capture_type_lists.append(self.allocator, capture_types);
+                try self.variable_function_targets.put(decl.name, .{
+                    .name = target_name,
+                    .captures = capture_names,
+                    .capture_types = capture_types,
+                });
+                try self.generateFunction(
+                    target_name,
+                    decl.type_params,
+                    lifted_parameters,
+                    decl.return_type,
+                    decl.body,
+                    captures.items,
+                    decl.is_async,
+                );
             },
             .return_stmt => |maybe_expr| {
                 if (maybe_expr) |expr| {
@@ -1128,6 +1546,13 @@ pub const IrGenerator = struct {
                     }
                 } else {
                     try self.builder.emit(.load_null, 0, 0, 0);
+                }
+                if (self.current_async_function) {
+                    const payload_type = if (self.current_return_type) |return_type|
+                        ir.encodeValueType(self.valueTypeForType(return_type))
+                    else
+                        0;
+                    try self.builder.emit(.future_wrap, 0, 0, payload_type);
                 }
                 try self.builder.emit(.ret, 0, 0, 0);
             },
@@ -1182,6 +1607,8 @@ pub const IrGenerator = struct {
                         method.parameters,
                         method.return_type,
                         method.body,
+                        &.{},
+                        false,
                     );
                 }
             },
@@ -1233,7 +1660,13 @@ pub const IrGenerator = struct {
                 try self.builder.emit(.load_null, 0, 0, 0);
             },
             .variable => |name| {
-                try self.builder.emitWithString(.load_var, name, 0, 0);
+                if (self.captured_variable_targets.get(name)) |captured_name| {
+                    try self.builder.emitWithString(.load_var, captured_name, 0, 0);
+                } else if (self.variable_function_targets.contains(name) or self.function_return_types.contains(name)) {
+                    try self.builder.emit(.load_const_int, 1, 0, 0);
+                } else {
+                    try self.builder.emitWithString(.load_var, name, 0, 0);
+                }
             },
             .binary => |binop| {
                 const declared_left_type = self.exprDeclaredType(binop.left);
@@ -1284,6 +1717,50 @@ pub const IrGenerator = struct {
                 try self.genExpr(optional_expr);
                 try self.builder.emit(.optional_unwrap, 0, 0, 0);
             },
+            .optional_propagate => |optional_expr| {
+                const declared_type = if (self.exprDeclaredType(optional_expr)) |typ| self.resolveAlias(typ) else null;
+                if (declared_type != null and declared_type.? == .result) {
+                    const result_name = try self.nextTempName("propagate_result");
+                    try self.genExpr(optional_expr);
+                    try self.builder.emitWithString(.store_var, result_name, 0, 0);
+                    try self.builder.emitWithString(.load_var, result_name, 0, 0);
+                    try self.builder.emit(.result_is_err, 0, 0, 0);
+                    const is_ok = self.builder.position();
+                    try self.builder.emit(.jump_if_false, 0, 0, 0);
+                    try self.builder.emitWithString(.load_var, result_name, 0, 0);
+                    try self.builder.emit(.ret, 0, 0, 0);
+                    self.builder.patchJump(is_ok, self.builder.position());
+                    try self.builder.emitWithString(.load_var, result_name, 0, 0);
+                    try self.builder.emit(.result_unwrap_ok, 0, 0, 0);
+                } else {
+                    const optional_name = try self.nextTempName("propagate_optional");
+                    try self.genExpr(optional_expr);
+                    try self.builder.emitWithString(.store_var, optional_name, 0, 0);
+                    try self.builder.emitWithString(.load_var, optional_name, 0, 0);
+                    try self.builder.emit(.optional_is_null, 0, 0, 0);
+                    const has_value = self.builder.position();
+                    try self.builder.emit(.jump_if_false, 0, 0, 0);
+                    try self.builder.emit(.load_null, 0, 0, 0);
+                    try self.builder.emit(.ret, 0, 0, 0);
+                    self.builder.patchJump(has_value, self.builder.position());
+                    try self.builder.emitWithString(.load_var, optional_name, 0, 0);
+                    try self.builder.emit(.optional_unwrap, 0, 0, 0);
+                }
+            },
+            .result_ok => |payload_expr| {
+                const payload_type = ir.encodeValueType(self.exprValueType(payload_expr));
+                try self.genExpr(payload_expr);
+                try self.builder.emit(.result_ok, 0, 0, payload_type);
+            },
+            .result_err => |payload_expr| {
+                const payload_type = ir.encodeValueType(self.exprValueType(payload_expr));
+                try self.genExpr(payload_expr);
+                try self.builder.emit(.result_err, 0, 0, payload_type);
+            },
+            .await_expr => |future_expr| {
+                try self.genExpr(future_expr);
+                try self.builder.emit(.future_unwrap, 0, 0, 0);
+            },
             .optional_coalesce => |coalesce| {
                 const optional_name = try self.nextTempName("coalesce_optional");
                 const result_name = try self.nextTempName("coalesce_result");
@@ -1310,16 +1787,54 @@ pub const IrGenerator = struct {
                 try self.builder.emitWithString(.load_var, result_name, 0, 0);
             },
             .fn_call => |call| {
-                const argument_type = if (call.arguments.len > 0)
+                if ((std.mem.eql(u8, call.name, "print") or std.mem.eql(u8, call.name, "println")) and
+                    call.arguments.len == 1)
+                {
+                    if (self.exprDeclaredType(call.arguments[0])) |declared_type| {
+                        const argument_type = self.resolveAlias(declared_type);
+                        if (argument_type == .array) {
+                            const element_type = self.resolveAlias(argument_type.array.*);
+                            if (self.canPrintAggregateType(element_type, 0)) {
+                                try self.emitArrayPrint(
+                                    call.arguments[0],
+                                    element_type,
+                                    std.mem.eql(u8, call.name, "println"),
+                                );
+                                return;
+                            }
+                        }
+                        if (structInstanceFromType(argument_type) != null) {
+                            try self.emitStructPrint(
+                                call.arguments[0],
+                                argument_type,
+                                std.mem.eql(u8, call.name, "println"),
+                            );
+                            return;
+                        }
+                    }
+                }
+
+                const target_name = self.functionTarget(call.name);
+                const target_info = self.variable_function_targets.get(call.name) orelse ClosureTarget{ .name = target_name };
+                const argument_type = if (target_info.capture_types.len > 0)
+                    ir.encodeValueType(target_info.capture_types[0])
+                else if (call.arguments.len > 0)
                     ir.encodeValueType(self.exprValueType(call.arguments[0]))
                 else
                     0;
-                const parameter_types = self.function_parameter_types.get(call.name);
-                const type_params = self.function_type_params.get(call.name) orelse &.{};
+                const parameter_types = self.function_parameter_types.get(target_name);
+                const type_params = self.function_type_params.get(target_name) orelse &.{};
+                for (target_info.captures) |capture_name| {
+                    const source_name = self.captured_variable_targets.get(capture_name) orelse capture_name;
+                    try self.builder.emitWithString(.load_var, source_name, 0, 0);
+                }
                 // Generate arguments
                 for (call.arguments, 0..) |arg, index| {
                     const target_type = if (parameter_types) |types|
-                        if (index < types.len) resolvedTopLevelType(types[index], type_params, call.type_args) else null
+                        if (index + target_info.captures.len < types.len)
+                            resolvedTopLevelType(types[index + target_info.captures.len], type_params, call.type_args)
+                        else
+                            null
                     else
                         null;
                     const saved_expected_type = self.expected_value_type;
@@ -1330,7 +1845,12 @@ pub const IrGenerator = struct {
                 }
 
                 // Call function
-                try self.builder.emitWithString(.call, call.name, @intCast(call.arguments.len), argument_type);
+                try self.emitFunctionCall(
+                    target_name,
+                    @intCast(call.arguments.len + target_info.captures.len),
+                    argument_type,
+                    call.type_args,
+                );
             },
             .assignment => |assign| {
                 const target_type = self.variable_declared_types.get(assign.name);
@@ -1340,9 +1860,12 @@ pub const IrGenerator = struct {
                 self.expected_value_type = saved_expected_type;
                 if (target_type) |typ| try self.emitTaggedWrap(typ, self.exprDeclaredType(assign.value), self.exprValueType(assign.value));
                 try self.builder.emit(.dup, 0, 0, 0); // Duplicate for result
-                try self.builder.emitWithString(.store_var, assign.name, 0, 0);
+                const target_name = self.captured_variable_targets.get(assign.name) orelse assign.name;
+                try self.builder.emitWithString(.store_var, target_name, 0, 0);
             },
             .block => |block| {
+                self.lexical_block_depth += 1;
+                defer self.lexical_block_depth -= 1;
                 for (block.statements, 0..) |*stmt, i| {
                     try self.genStmt(stmt);
 
@@ -1495,7 +2018,12 @@ pub const IrGenerator = struct {
                     self.expected_value_type = saved_expected_type;
                     if (target_type) |typ| try self.emitTaggedWrap(typ, self.exprDeclaredType(arg), self.exprValueType(arg));
                 }
-                try self.builder.emitWithString(.call, function_name, @intCast(call.arguments.len + 1), receiver_type);
+                try self.emitFunctionCall(
+                    function_name,
+                    @intCast(call.arguments.len + 1),
+                    receiver_type,
+                    if (instance) |info| info.type_args else &.{},
+                );
             },
             .array_literal => |array| {
                 // Push array size
@@ -1748,6 +2276,20 @@ pub const IrGenerator = struct {
                     var next_arm_jump: ?usize = null;
                     switch (arm.pattern) {
                         .wildcard, .variable => {},
+                        .type_pattern => |type_pattern| {
+                            const pattern_type = self.resolveAlias(type_pattern.typ);
+                            const descriptor = try self.typeDescriptor(pattern_type);
+                            try self.builder.emitWithString(.load_var, match_temp, 0, 0);
+                            try self.builder.emitFullWithString(
+                                .type_check,
+                                descriptor,
+                                runtimeTypeCheckId(pattern_type),
+                                0,
+                                ir.encodeValueType(match_value_type),
+                            );
+                            next_arm_jump = self.builder.position();
+                            try self.builder.emit(.jump_if_false, 0, 0, 0);
+                        },
                         .literal => |literal| {
                             try self.builder.emitWithString(.load_var, match_temp, 0, 0);
                             try self.genLiteralValue(literal);
@@ -1772,6 +2314,14 @@ pub const IrGenerator = struct {
                     if (arm.pattern == .variable) {
                         try self.builder.emitWithString(.load_var, match_temp, 0, 0);
                         try self.builder.emitWithString(.store_var, arm.pattern.variable, 0, 0);
+                    } else if (arm.pattern == .type_pattern) {
+                        if (arm.pattern.type_pattern.binding) |name| {
+                            try self.builder.emitWithString(.load_var, match_temp, 0, 0);
+                            if (match_value_type == .optional or match_value_type == .union_type) {
+                                try self.builder.emit(.optional_unwrap, 0, 0, 0);
+                            }
+                            try self.builder.emitWithString(.store_var, name, 0, 0);
+                        }
                     }
 
                     // Generate arm body
@@ -1862,14 +2412,20 @@ pub const IrGenerator = struct {
         for (statements) |stmt| {
             switch (stmt) {
                 .fn_decl => |decl| {
-                    try self.function_return_types.put(decl.name, decl.return_type);
+                    const effective_return_type: Type = if (decl.is_async) blk: {
+                        const inner_type = try self.allocator.create(Type);
+                        inner_type.* = decl.return_type;
+                        try self.allocated_result_types.append(self.allocator, inner_type);
+                        break :blk Type{ .future = inner_type };
+                    } else decl.return_type;
+                    try self.function_return_types.put(decl.name, effective_return_type);
                     try self.registerParameterTypes(decl.name, decl.parameters);
                     try self.function_type_params.put(decl.name, decl.type_params);
-                    try self.function_value_returns.put(decl.name, self.valueTypeForType(decl.return_type));
-                    if (self.arrayElementValueTypeForType(decl.return_type)) |element_type| {
+                    try self.function_value_returns.put(decl.name, self.valueTypeForType(effective_return_type));
+                    if (self.arrayElementValueTypeForType(effective_return_type)) |element_type| {
                         try self.function_array_returns.put(decl.name, element_type);
                     }
-                    if (self.structNameForType(decl.return_type)) |struct_name| {
+                    if (self.structNameForType(effective_return_type)) |struct_name| {
                         try self.function_struct_returns.put(decl.name, struct_name);
                     }
                 },

@@ -1,0 +1,9 @@
+fn first(value: int) -> int {
+    value
+}
+
+fn second(value: int) -> int {
+    value
+}
+
+println(bool_to_str(first == second));

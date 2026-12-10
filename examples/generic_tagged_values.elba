@@ -1,0 +1,19 @@
+fn make_optional<T>(value: T) -> T? {
+    value
+}
+
+fn make_union<T>(value: T) -> T | str {
+    value
+}
+
+let optional_int: int? = make_optional<int>(17);
+let optional_string: str? = make_optional<str>("seventeen");
+let direct_int: int? = 17;
+let direct_string: str? = "seventeen";
+let string_union: str | int = make_union<str>("seventeen");
+
+println(bool_to_str(optional_int == direct_int));
+println(bool_to_str(optional_int! == 17));
+println(bool_to_str(optional_string == direct_string));
+println(bool_to_str(optional_string! == "seventeen"));
+println(bool_to_str(string_union is str));

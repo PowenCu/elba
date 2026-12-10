@@ -41,6 +41,27 @@ fn return_before_loop(limit: int) -> int {
     }, 4)
 }
 
+fn nested_loop_join(limit: int) -> int {
+    let outer: int = 0;
+    let total: int = 0;
+    while (outer < limit) {
+        let inner: int = 0;
+        while (inner <= outer) {
+            if (inner == 1) {
+                inner = inner + 1;
+                continue;
+            }
+            total = total + outer + inner;
+            if (total > 20) {
+                return total;
+            }
+            inner = inner + 1;
+        }
+        outer = outer + 1;
+    }
+    total
+}
+
 println(int_to_str(looped_argument(3)));
 println(int_to_str(looped_argument(0)));
 println(int_to_str(nested_branches(true, false)));
@@ -49,3 +70,4 @@ println(int_to_str(return_from_branch(0)));
 println(int_to_str(return_from_branch(-1)));
 println(int_to_str(return_from_branch(5)));
 println(int_to_str(return_before_loop(3)));
+println(int_to_str(nested_loop_join(6)));

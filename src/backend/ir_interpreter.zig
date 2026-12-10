@@ -15,13 +15,16 @@ pub const Value = union(enum) {
     array: []Value,
     struct_val: []Value,
     tagged: *TaggedValue,
+    result_ok: *Value,
+    result_err: *Value,
+    future: *Value,
 
     pub const TaggedValue = struct {
         payload: Value,
         type_descriptor: []const u8,
     };
 
-    pub fn format(self: Value, comptime _: []const u8, _: std.fmt.FormatOptions, writer: anytype) !void {
+    pub fn format(self: Value, comptime _: []const u8, _: anytype, writer: anytype) !void {
         switch (self) {
             .int => |v| try writer.print("{d}", .{v}),
             .float => |v| try writer.print("{d}", .{v}),
@@ -40,6 +43,21 @@ pub const Value = union(enum) {
                 try writer.print("struct{{{d} fields}}", .{fields.len});
             },
             .tagged => |tagged| try tagged.payload.format("", .{}, writer),
+            .result_ok => |payload| {
+                try writer.print("ok(", .{});
+                try payload.format("", .{}, writer);
+                try writer.print(")", .{});
+            },
+            .result_err => |payload| {
+                try writer.print("err(", .{});
+                try payload.format("", .{}, writer);
+                try writer.print(")", .{});
+            },
+            .future => |payload| {
+                try writer.print("future(", .{});
+                try payload.format("", .{}, writer);
+                try writer.print(")", .{});
+            },
         }
     }
 };
@@ -52,11 +70,13 @@ pub const Interpreter = struct {
     variables: std.StringHashMap(Value),
     local_environments: std.ArrayList(std.StringHashMap(Value)),
     call_stack: std.ArrayList(CallFrame),
+    generic_type_frames: std.ArrayList(std.StringHashMap(ir.GenericTypeArg)),
     verbose: bool,
     allocated_strings: std.ArrayList([]const u8), // Track allocated strings for cleanup
     allocated_arrays: std.ArrayList([]Value),
     allocated_structs: std.ArrayList([]Value),
     allocated_tagged: std.ArrayList(*Value.TaggedValue),
+    allocated_results: std.ArrayList(*Value),
 
     const CallFrame = struct {
         function_name: []const u8,
@@ -103,11 +123,13 @@ pub const Interpreter = struct {
             .variables = std.StringHashMap(Value).init(allocator),
             .local_environments = try std.ArrayList(std.StringHashMap(Value)).initCapacity(allocator, 16),
             .call_stack = try std.ArrayList(CallFrame).initCapacity(allocator, 64),
+            .generic_type_frames = try std.ArrayList(std.StringHashMap(ir.GenericTypeArg)).initCapacity(allocator, 16),
             .verbose = verbose,
             .allocated_strings = try std.ArrayList([]const u8).initCapacity(allocator, 32),
             .allocated_arrays = try std.ArrayList([]Value).initCapacity(allocator, 16),
             .allocated_structs = try std.ArrayList([]Value).initCapacity(allocator, 16),
             .allocated_tagged = try std.ArrayList(*Value.TaggedValue).initCapacity(allocator, 16),
+            .allocated_results = try std.ArrayList(*Value).initCapacity(allocator, 16),
         };
     }
 
@@ -131,6 +153,9 @@ pub const Interpreter = struct {
         for (self.allocated_tagged.items) |tagged| self.allocator.destroy(tagged);
         self.allocated_tagged.deinit(self.allocator);
 
+        for (self.allocated_results.items) |result| self.allocator.destroy(result);
+        self.allocated_results.deinit(self.allocator);
+
         for (self.local_environments.items) |*environment| {
             environment.deinit();
         }
@@ -139,6 +164,8 @@ pub const Interpreter = struct {
         self.stack.deinit(self.allocator);
         self.variables.deinit();
         self.call_stack.deinit(self.allocator);
+        for (self.generic_type_frames.items) |*frame| frame.deinit();
+        self.generic_type_frames.deinit(self.allocator);
     }
 
     fn getVariable(self: *Interpreter, name: []const u8) ?Value {
@@ -165,7 +192,68 @@ pub const Interpreter = struct {
         return null;
     }
 
-    fn executeUserFunction(self: *Interpreter, name: []const u8, arg_count: usize) anyerror!void {
+    fn resolveGenericTypeDescriptor(self: *Interpreter, descriptor: []const u8) ![]const u8 {
+        if (self.generic_type_frames.items.len == 0) {
+            if (std.mem.indexOfScalar(u8, descriptor, '$') != null) return error.UnresolvedGenericType;
+            return descriptor;
+        }
+        const current = &self.generic_type_frames.items[self.generic_type_frames.items.len - 1];
+        var resolved = try std.ArrayList(u8).initCapacity(self.allocator, descriptor.len);
+        defer resolved.deinit(self.allocator);
+        var changed = false;
+        var segment_start: usize = 0;
+        for (descriptor, 0..) |character, index| {
+            if (character != '<' and character != '>' and character != ',' and character != '|') continue;
+            try self.appendResolvedTypeSegment(&resolved, descriptor[segment_start..index], current, &changed);
+            try resolved.append(self.allocator, character);
+            segment_start = index + 1;
+        }
+        try self.appendResolvedTypeSegment(&resolved, descriptor[segment_start..], current, &changed);
+        if (!changed) return descriptor;
+        const owned = try resolved.toOwnedSlice(self.allocator);
+        errdefer self.allocator.free(owned);
+        try self.allocated_strings.append(self.allocator, owned);
+        return owned;
+    }
+
+    fn appendResolvedTypeSegment(
+        self: *Interpreter,
+        output: *std.ArrayList(u8),
+        segment: []const u8,
+        current: *const std.StringHashMap(ir.GenericTypeArg),
+        changed: *bool,
+    ) !void {
+        const name = if (std.mem.startsWith(u8, segment, "$")) segment[1..] else segment;
+        if (current.get(name)) |type_arg| {
+            try output.appendSlice(self.allocator, type_arg.descriptor);
+            changed.* = true;
+        } else {
+            if (std.mem.startsWith(u8, segment, "$")) return error.UnresolvedGenericType;
+            try output.appendSlice(self.allocator, segment);
+        }
+    }
+
+    fn resolveGenericTypeArg(self: *Interpreter, type_arg: ir.GenericTypeArg) !ir.GenericTypeArg {
+        if (self.generic_type_frames.items.len > 0) {
+            const current = &self.generic_type_frames.items[self.generic_type_frames.items.len - 1];
+            const name = if (std.mem.startsWith(u8, type_arg.descriptor, "$"))
+                type_arg.descriptor[1..]
+            else
+                type_arg.descriptor;
+            if (current.get(name)) |resolved| return resolved;
+        }
+        return .{
+            .descriptor = try self.resolveGenericTypeDescriptor(type_arg.descriptor),
+            .value_type = type_arg.value_type,
+        };
+    }
+
+    fn executeUserFunction(
+        self: *Interpreter,
+        name: []const u8,
+        arg_count: usize,
+        type_args: []const ir.GenericTypeArg,
+    ) anyerror!void {
         const function = self.findFunction(name) orelse {
             std.debug.print("\nError: Undefined function '{s}'\n", .{name});
             return error.UndefinedFunction;
@@ -176,6 +264,14 @@ pub const Interpreter = struct {
                 .{ name, function.param_count, arg_count },
             );
             return error.InvalidArgumentCount;
+        }
+
+        if (function.type_params.len != type_args.len) return error.InvalidGenericTypeArgumentCount;
+        var type_frame = std.StringHashMap(ir.GenericTypeArg).init(self.allocator);
+        var owns_type_frame = true;
+        defer if (owns_type_frame) type_frame.deinit();
+        for (function.type_params, type_args) |param_name, type_arg| {
+            try type_frame.put(param_name, try self.resolveGenericTypeArg(type_arg));
         }
 
         const arguments = try self.allocator.alloc(Value, arg_count);
@@ -196,6 +292,13 @@ pub const Interpreter = struct {
         const current = &self.local_environments.items[self.local_environments.items.len - 1];
         for (function.param_names, arguments) |param_name, argument| {
             try current.put(param_name, argument);
+        }
+
+        try self.generic_type_frames.append(self.allocator, type_frame);
+        owns_type_frame = false;
+        defer {
+            var finished_frame = self.generic_type_frames.pop() orelse unreachable;
+            finished_frame.deinit();
         }
 
         const stack_base = self.stack.items.len;
@@ -601,6 +704,21 @@ pub const Interpreter = struct {
                                 .array => std.debug.print("[array]\n", .{}),
                                 .struct_val => |fields| std.debug.print("[struct with {d} fields]\n", .{fields.len}),
                                 .tagged => std.debug.print("[tagged]\n", .{}),
+                                .result_ok => |payload| {
+                                    std.debug.print("ok(", .{});
+                                    try printIrValue(payload.*);
+                                    std.debug.print(")\n", .{});
+                                },
+                                .result_err => |payload| {
+                                    std.debug.print("err(", .{});
+                                    try printIrValue(payload.*);
+                                    std.debug.print(")\n", .{});
+                                },
+                                .future => |payload| {
+                                    std.debug.print("future(", .{});
+                                    try printIrValue(payload.*);
+                                    std.debug.print(")\n", .{});
+                                },
                             }
                         } else if (std.mem.eql(u8, func_name, "print")) {
                             const arg = self.stack.pop() orelse return error.StackUnderflow;
@@ -613,6 +731,21 @@ pub const Interpreter = struct {
                                 .array => std.debug.print("[array]", .{}),
                                 .struct_val => |fields| std.debug.print("[struct with {d} fields]", .{fields.len}),
                                 .tagged => std.debug.print("[tagged]", .{}),
+                                .result_ok => |payload| {
+                                    std.debug.print("ok(", .{});
+                                    try printIrValue(payload.*);
+                                    std.debug.print(")", .{});
+                                },
+                                .result_err => |payload| {
+                                    std.debug.print("err(", .{});
+                                    try printIrValue(payload.*);
+                                    std.debug.print(")", .{});
+                                },
+                                .future => |payload| {
+                                    std.debug.print("future(", .{});
+                                    try printIrValue(payload.*);
+                                    std.debug.print(")", .{});
+                                },
                             }
                         } else if (std.mem.eql(u8, func_name, "int_to_str")) {
                             const arg = self.stack.pop() orelse return error.StackUnderflow;
@@ -670,7 +803,11 @@ pub const Interpreter = struct {
                             // The builtin implementation pushed its result.
                         } else {
                             // User-defined function call
-                            try self.executeUserFunction(func_name, @intCast(inst.operand2));
+                            try self.executeUserFunction(
+                                func_name,
+                                @intCast(inst.operand2),
+                                inst.generic_type_args,
+                            );
                         }
                         // Don't push null for builtin functions that return values
                         if (!std.mem.eql(u8, func_name, "println") and !std.mem.eql(u8, func_name, "print")) {
@@ -827,10 +964,12 @@ pub const Interpreter = struct {
                 },
                 .optional_wrap => {
                     const payload = self.stack.pop() orelse return error.StackUnderflow;
+                    const descriptor = inst.string_data orelse "unknown";
+                    const resolved_descriptor = try self.resolveGenericTypeDescriptor(descriptor);
                     const tagged = try self.allocator.create(Value.TaggedValue);
                     tagged.* = .{
                         .payload = payload,
-                        .type_descriptor = inst.string_data orelse "unknown",
+                        .type_descriptor = resolved_descriptor,
                     };
                     try self.allocated_tagged.append(self.allocator, tagged);
                     try self.stack.append(self.allocator, .{ .tagged = tagged });
@@ -846,6 +985,47 @@ pub const Interpreter = struct {
                     const value = self.stack.pop() orelse return error.StackUnderflow;
                     try self.stack.append(self.allocator, .{ .bool = value == .null_value });
                     if (self.verbose) std.debug.print("\n", .{});
+                },
+                .result_ok => {
+                    const payload = self.stack.pop() orelse return error.StackUnderflow;
+                    const boxed = try self.allocator.create(Value);
+                    boxed.* = payload;
+                    try self.allocated_results.append(self.allocator, boxed);
+                    try self.stack.append(self.allocator, .{ .result_ok = boxed });
+                    if (self.verbose) std.debug.print(" -> ok\n", .{});
+                },
+                .result_err => {
+                    const payload = self.stack.pop() orelse return error.StackUnderflow;
+                    const boxed = try self.allocator.create(Value);
+                    boxed.* = payload;
+                    try self.allocated_results.append(self.allocator, boxed);
+                    try self.stack.append(self.allocator, .{ .result_err = boxed });
+                    if (self.verbose) std.debug.print(" -> err\n", .{});
+                },
+                .result_is_err => {
+                    const value = self.stack.pop() orelse return error.StackUnderflow;
+                    try self.stack.append(self.allocator, .{ .bool = value == .result_err });
+                    if (self.verbose) std.debug.print("\n", .{});
+                },
+                .result_unwrap_ok => {
+                    const value = self.stack.pop() orelse return error.StackUnderflow;
+                    if (value != .result_ok) return error.TypeError;
+                    try self.stack.append(self.allocator, value.result_ok.*);
+                    if (self.verbose) std.debug.print(" -> ok payload\n", .{});
+                },
+                .future_wrap => {
+                    const payload = self.stack.pop() orelse return error.StackUnderflow;
+                    const boxed = try self.allocator.create(Value);
+                    boxed.* = payload;
+                    try self.allocated_results.append(self.allocator, boxed);
+                    try self.stack.append(self.allocator, .{ .future = boxed });
+                    if (self.verbose) std.debug.print(" -> future\n", .{});
+                },
+                .future_unwrap => {
+                    const value = self.stack.pop() orelse return error.StackUnderflow;
+                    if (value != .future) return error.TypeError;
+                    try self.stack.append(self.allocator, value.future.*);
+                    if (self.verbose) std.debug.print(" -> awaited\n", .{});
                 },
                 .type_check => {
                     const value = self.stack.pop() orelse return error.StackUnderflow;
@@ -1006,7 +1186,38 @@ pub const Interpreter = struct {
             .tagged => |left| b == .tagged and
                 std.mem.eql(u8, left.type_descriptor, b.tagged.type_descriptor) and
                 valuesEqual(left.payload, b.tagged.payload),
+            .result_ok => |left| b == .result_ok and valuesEqual(left.*, b.result_ok.*),
+            .result_err => |left| b == .result_err and valuesEqual(left.*, b.result_err.*),
+            .future => |left| b == .future and valuesEqual(left.*, b.future.*),
         };
+    }
+
+    fn printIrValue(value: Value) !void {
+        switch (value) {
+            .int => |v| std.debug.print("{d}", .{v}),
+            .float => |v| std.debug.print("{d}", .{v}),
+            .bool => |v| std.debug.print("{}", .{v}),
+            .string => |v| std.debug.print("{s}", .{v}),
+            .null_value => std.debug.print("null", .{}),
+            .array => std.debug.print("[array]", .{}),
+            .struct_val => |fields| std.debug.print("[struct with {d} fields]", .{fields.len}),
+            .tagged => std.debug.print("[tagged]", .{}),
+            .result_ok => |payload| {
+                std.debug.print("ok(", .{});
+                try printIrValue(payload.*);
+                std.debug.print(")", .{});
+            },
+            .result_err => |payload| {
+                std.debug.print("err(", .{});
+                try printIrValue(payload.*);
+                std.debug.print(")", .{});
+            },
+            .future => |payload| {
+                std.debug.print("future(", .{});
+                try printIrValue(payload.*);
+                std.debug.print(")", .{});
+            },
+        }
     }
 
     fn compareFloats(a: f64, b: f64, op: Opcode) !Value {
