@@ -35,6 +35,7 @@ jobs:
           sudo apt-get install -y llvm-23-dev gcc
 
       - name: Install LLVM and GCC on Windows
+        id: msys2
         if: runner.os == 'Windows'
         uses: msys2/setup-msys2@v2
         with:
@@ -46,6 +47,8 @@ jobs:
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
+          "${{ steps.msys2.outputs.msys2-location }}\ucrt64\bin" |
+            Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
           "C:\msys64\ucrt64\bin" |
             Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
 
@@ -79,7 +82,19 @@ jobs:
             throw "Expected Zig 0.17.1, got $zigVersion"
           }
 
-          $llvmConfig = if ($IsWindows) { "C:\msys64\ucrt64\bin\llvm-config.exe" } else { "llvm-config-23" }
+          if ($IsWindows) {
+            $llvmConfig = "${{ steps.msys2.outputs.msys2-location }}\ucrt64\bin\llvm-config.exe"
+            if (!(Test-Path $llvmConfig)) {
+              $found = Get-ChildItem -Path "C:\msys64", $env:RUNNER_TEMP -Filter "llvm-config.exe" -Recurse -ErrorAction SilentlyContinue |
+                Select-Object -First 1 -ExpandProperty FullName
+              if ($found) { $llvmConfig = $found }
+            }
+            if (!(Test-Path $llvmConfig)) {
+              throw "llvm-config not found. MSYS2 location: ${{ steps.msys2.outputs.msys2-location }}"
+            }
+          } else {
+            $llvmConfig = "llvm-config-23"
+          }
           $llvmVersion = (& $llvmConfig --version).Trim()
           if (($llvmVersion -split '\.')[0] -ne "23") {
             throw "Expected LLVM 23, got $llvmVersion"
