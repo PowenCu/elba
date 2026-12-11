@@ -2583,13 +2583,15 @@ pub const LLVMCodeGen = struct {
         defer c.LLVMDisposeMessage(cpu);
         defer c.LLVMDisposeMessage(features);
 
+        // Emit position-independent code so the object links into PIE
+        // executables (the default on Ubuntu/Debian gcc).
         const target_machine = c.LLVMCreateTargetMachine(
             target,
             target_triple,
             cpu,
             features,
             c.LLVMCodeGenLevelDefault,
-            c.LLVMRelocDefault,
+            c.LLVMRelocPIC,
             c.LLVMCodeModelDefault,
         );
         defer c.LLVMDisposeTargetMachine(target_machine);

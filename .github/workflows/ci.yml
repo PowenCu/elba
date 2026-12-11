@@ -21,7 +21,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Install LLVM 22 and GCC on Linux
+      - name: Install LLVM 23 and GCC on Linux
         if: runner.os == 'Linux'
         shell: bash
         run: |
@@ -29,12 +29,12 @@ jobs:
           sudo apt-get install -y ca-certificates curl gnupg
           curl -fsSL https://apt.llvm.org/llvm-snapshot.gpg.key |
             sudo gpg --dearmor --yes -o /usr/share/keyrings/llvm-archive-keyring.gpg
-          echo "deb [signed-by=/usr/share/keyrings/llvm-archive-keyring.gpg] https://apt.llvm.org/noble/ llvm-toolchain-noble-22 main" |
-            sudo tee /etc/apt/sources.list.d/llvm-22.list
+          echo "deb [signed-by=/usr/share/keyrings/llvm-archive-keyring.gpg] https://apt.llvm.org/noble/ llvm-toolchain-noble-23 main" |
+            sudo tee /etc/apt/sources.list.d/llvm-23.list
           sudo apt-get update
-          sudo apt-get install -y llvm-22-dev gcc
+          sudo apt-get install -y llvm-23-dev gcc
 
-      - name: Install LLVM 22 and GCC on Windows
+      - name: Install LLVM and GCC on Windows
         if: runner.os == 'Windows'
         uses: msys2/setup-msys2@v2
         with:
@@ -79,10 +79,10 @@ jobs:
             throw "Expected Zig 0.17.1, got $zigVersion"
           }
 
-          $llvmConfig = if ($IsWindows) { "llvm-config" } else { "llvm-config-22" }
+          $llvmConfig = if ($IsWindows) { "C:\msys64\ucrt64\bin\llvm-config.exe" } else { "llvm-config-23" }
           $llvmVersion = (& $llvmConfig --version).Trim()
-          if (($llvmVersion -split '\.')[0] -ne "22") {
-            throw "Expected LLVM 22, got $llvmVersion"
+          if (($llvmVersion -split '\.')[0] -ne "23") {
+            throw "Expected LLVM 23, got $llvmVersion"
           }
 
           $version = (Get-Content VERSION -Raw).Trim()

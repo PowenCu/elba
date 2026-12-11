@@ -28,7 +28,7 @@ We are committed to providing a welcoming and inspiring community for all. Pleas
 ### Prerequisites
 - Zig 0.17.1
 - Git
-- LLVM 22 for the currently linked compiler backend
+- LLVM 23 for the currently linked compiler backend
 - GCC or Clang for native executable generation (not required for interpreter-only use)
 - PowerShell 7 (`pwsh`) to run the cross-platform test scripts
 

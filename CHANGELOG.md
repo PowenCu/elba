@@ -10,6 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [0.2.0] - 2026-12-10
 
 ### Added
+
 - 🧩 **Closures and Function Values**
   - Added inferred named-function aliases (`let operation = add;`) callable through the alias across AST, IR, C, and LLVM
   - Added lexical capture for nested `fn` declarations: visible values are snapshotted at declaration time and are immutable inside the closure
@@ -118,6 +119,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - `examples/llvm_test_suite.elba` - Comprehensive test suite for LLVM features
 
 ### Fixed
+
 - 🐛 **Optional and Union Type Safety**
   - Optional return values now accept compatible payloads while rejecting incompatible payload assignments
   - `null` is accepted only by optional types, not ordinary or union types
@@ -167,6 +169,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - Renamed expected-fail tests to prevent false failures
 
 ### Improved
+
 - 🚀 **Performance**: LLVM backend now handles real-world programs
 - ✅ **Reliability**: Extensive testing with complex control flow patterns
 - ✅ **Test Suite**: Positive and expected-failure programs are checked across the supported backends
@@ -175,6 +178,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [0.1.0] - 2025-10-19
 
 ### Added
+
 - 🚀 **Complete compiler implementation**
   - Lexer with full token support
   - Recursive descent parser
@@ -220,17 +224,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Technical Details
 
 #### Compiler Pipeline
-```
+
+```md
 Source Code → Lexer → Parser → Type Checker → IR Generator → 
   → Optimizer → Backend (AST/IR/C/LLVM) → Output
 ```
 
 ### Dependencies
+
 - Zig 0.17.1
 - LLVM 22 (linked by the current compiler build)
 - GCC or Clang (for C code compilation, optional)
 
 ### Historical 0.1.x Limitations
+
 - Control flow (if-else, loops) not yet fully supported in LLVM backend
 - Recursion works but may have stack limitations
 - No garbage collection (manual memory management required)
@@ -238,8 +245,9 @@ Source Code → Lexer → Parser → Type Checker → IR Generator →
 - Module system is basic
 
 ### Notes
+
 This is the initial public release of Elba. The language is functional and
-suitable for educational purposes, experimentation, and small projects. 
+suitable for educational purposes, experimentation, and small projects.
 
 Production use should carefully consider the known limitations and test
 thoroughly.
@@ -247,6 +255,7 @@ thoroughly.
 ## Future Roadmap
 
 ### Planned
+
 - Garbage collection or reference counting
 - Package manager
 - Language server protocol (LSP) support
@@ -257,6 +266,7 @@ thoroughly.
 ---
 
 **Legend:**
+
 - 🚀 Major feature
 - ⚡ Performance improvement
 - 🐛 Bug fix

@@ -7,15 +7,23 @@ const std = @import("std");
 /// 2. LLVM_ROOT and LLVM roots exposed on PATH
 /// 3. Well-known per-platform locations (MSYS2, Homebrew, system packages)
 ///
-/// The library name varies by platform and packaging: Windows DLL import
-/// libraries are versioned (`libLLVM-22`), while Linux/macOS linkers resolve
-/// the unversioned `-lLLVM-22` or `-lLLVM` form.
+/// The linked library is versioned (`libLLVM-23` on Windows, `LLVM-23` on
+/// Linux/macOS). The newest installed version found in the discovered library
+/// directories is used, so both LLVM 22 and 23 installations build; 23 is the
+/// default when no versioned library is found.
+const default_llvm_version = 23;
+
+const WindowsRuntime = struct {
+    dir: []const u8,
+    dll_name: []const u8,
+};
+
 fn configureLLVM(
     b: *std.Build,
     exe_mod: *std.Build.Module,
     target: std.Build.ResolvedTarget,
     optimize: std.builtin.Optimize,
-) ?[]const u8 {
+) ?WindowsRuntime {
     const include_dir = b.option([]const u8, "llvm-include-dir", "Path to LLVM headers");
     const lib_dir = b.option([]const u8, "llvm-lib-dir", "Path to LLVM libraries");
     const translate_c = b.addTranslateC(.{
@@ -29,56 +37,59 @@ fn configureLLVM(
         translate_c.addSystemIncludePath(.{ .cwd_relative = include_dir.? });
         exe_mod.addLibraryPath(.{ .cwd_relative = lib_dir.? });
         exe_mod.link_libc = true;
-        exe_mod.linkSystemLibrary(llvmLibName(), .{});
+        exe_mod.linkSystemLibrary(llvmLibName(b, &.{lib_dir.?}), .{});
         exe_mod.addImport("llvm_c", translate_c.createModule());
         return explicitWindowsRuntimeDirectory(b, lib_dir.?);
     } else {
         if (include_dir != null or lib_dir != null) {
             std.debug.print("warning: set both -Dllvm-include-dir and -Dllvm-lib-dir; trying known locations\n", .{});
         }
-        defaultLLVMLocation(b, exe_mod, translate_c);
+        var lib_dirs = std.ArrayList([]const u8).initCapacity(b.allocator, 8) catch @panic("out of memory");
+        defer lib_dirs.deinit(b.allocator);
+        defaultLLVMLocation(b, exe_mod, translate_c, &lib_dirs);
+        exe_mod.link_libc = true;
+        exe_mod.linkSystemLibrary(llvmLibName(b, lib_dirs.items), .{});
+        exe_mod.addImport("llvm_c", translate_c.createModule());
+        return defaultWindowsRuntimeDirectory(b);
     }
-
-    exe_mod.link_libc = true;
-    exe_mod.linkSystemLibrary(llvmLibName(), .{});
-    exe_mod.addImport("llvm_c", translate_c.createModule());
-    return defaultWindowsRuntimeDirectory(b);
 }
 
 /// Add environment and common LLVM search paths when no explicit options are supplied.
+/// Every library directory that is added is recorded in `lib_dirs` so the
+/// linked library version can be detected from what is actually installed.
 fn defaultLLVMLocation(
     b: *std.Build,
     exe_mod: *std.Build.Module,
     translate_c: *std.Build.Step.TranslateC,
+    lib_dirs: *std.ArrayList([]const u8),
 ) void {
-    var found = addEnvironmentLLVMLocations(b, exe_mod, translate_c);
+    var found = addEnvironmentLLVMLocations(b, exe_mod, translate_c, lib_dirs);
 
     const candidates = llvmSearchPaths(b);
 
     for (candidates) |candidate| {
-        found = addLLVMSearchPath(b, exe_mod, translate_c, candidate.include_rel, candidate.lib_rel) or found;
+        found = addLLVMSearchPath(b, exe_mod, translate_c, candidate.include_rel, candidate.lib_rel, lib_dirs) or found;
     }
 
     if (!found) {
         std.debug.print(
-            \\warning: LLVM 22 was not found in LLVM_ROOT, PATH, or common locations.
+            \\warning: LLVM was not found in LLVM_ROOT, PATH, or common locations.
             \\  Pass -Dllvm-include-dir and -Dllvm-lib-dir if needed.
-            \\  Example: zig build -Dllvm-include-dir=/usr/lib/llvm-22/include -Dllvm-lib-dir=/usr/lib/llvm-22/lib
+            \\  Example: zig build -Dllvm-include-dir=/usr/lib/llvm-23/include -Dllvm-lib-dir=/usr/lib/llvm-23/lib
             \\
         , .{});
     }
-    exe_mod.link_libc = true;
-    exe_mod.linkSystemLibrary(llvmLibName(), .{});
 }
 
 fn addEnvironmentLLVMLocations(
     b: *std.Build,
     exe_mod: *std.Build.Module,
     translate_c: *std.Build.Step.TranslateC,
+    lib_dirs: *std.ArrayList([]const u8),
 ) bool {
     var found = false;
     if (b.graph.environ_map.get("LLVM_ROOT")) |root| {
-        found = addLLVMRoot(b, exe_mod, translate_c, root);
+        found = addLLVMRoot(b, exe_mod, translate_c, root, lib_dirs);
     }
 
     const path = b.graph.environ_map.get("PATH") orelse return found;
@@ -89,7 +100,7 @@ fn addEnvironmentLLVMLocations(
             std.fs.path.dirname(entry) orelse continue
         else
             entry;
-        const added = addLLVMRoot(b, exe_mod, translate_c, root);
+        const added = addLLVMRoot(b, exe_mod, translate_c, root, lib_dirs);
         found = added or found;
     }
     return found;
@@ -100,6 +111,7 @@ fn addLLVMRoot(
     exe_mod: *std.Build.Module,
     translate_c: *std.Build.Step.TranslateC,
     root: []const u8,
+    lib_dirs: *std.ArrayList([]const u8),
 ) bool {
     const include_dir = std.fs.path.join(b.allocator, &.{ root, "include" }) catch @panic("out of memory");
     const library_dirs: []const []const u8 = if (@import("builtin").os.tag == .windows)
@@ -109,7 +121,7 @@ fn addLLVMRoot(
     var found = false;
     for (library_dirs) |library_dir| {
         const library_path = std.fs.path.join(b.allocator, &.{ root, library_dir }) catch @panic("out of memory");
-        const added = addLLVMSearchPath(b, exe_mod, translate_c, include_dir, library_path);
+        const added = addLLVMSearchPath(b, exe_mod, translate_c, include_dir, library_path, lib_dirs);
         found = added or found;
     }
     return found;
@@ -121,6 +133,7 @@ fn addLLVMSearchPath(
     translate_c: *std.Build.Step.TranslateC,
     include_dir: []const u8,
     library_path: []const u8,
+    lib_dirs: *std.ArrayList([]const u8),
 ) bool {
     const include = std.Io.Dir.openDirAbsolute(b.graph.io, include_dir, .{}) catch return false;
     defer include.close(b.graph.io);
@@ -132,6 +145,7 @@ fn addLLVMSearchPath(
     exe_mod.addSystemIncludePath(.{ .cwd_relative = include_dir });
     translate_c.addSystemIncludePath(.{ .cwd_relative = include_dir });
     exe_mod.addLibraryPath(.{ .cwd_relative = library_path });
+    lib_dirs.append(b.allocator, library_path) catch {};
     return true;
 }
 
@@ -152,53 +166,97 @@ fn llvmSearchPaths(b: *std.Build) []const SearchCandidate {
             .{ .include_rel = "/usr/local/opt/llvm/include", .lib_rel = "/usr/local/opt/llvm/lib" },
         },
         else => &[_]SearchCandidate{
+            .{ .include_rel = "/usr/lib/llvm-23/include", .lib_rel = "/usr/lib/llvm-23/lib" },
             .{ .include_rel = "/usr/lib/llvm-22/include", .lib_rel = "/usr/lib/llvm-22/lib" },
             .{ .include_rel = "/usr/include", .lib_rel = "/usr/lib" },
         },
     };
 }
 
-fn llvmLibName() []const u8 {
-    return switch (@import("builtin").os.tag) {
-        .windows => "libLLVM-22",
-        else => "LLVM-22",
-    };
+/// Scan directories for `libLLVM-<version>` entries and return the newest
+/// version found, or null when no versioned library is present.
+fn detectLLVMVersion(b: *std.Build, dirs: []const []const u8) ?u32 {
+    var best: ?u32 = null;
+    for (dirs) |dir_path| {
+        var dir = std.Io.Dir.openDirAbsolute(b.graph.io, dir_path, .{ .iterate = true }) catch continue;
+        defer dir.close(b.graph.io);
+        var it = dir.iterate();
+        while (it.next(b.graph.io) catch null) |entry| {
+            const version = parseLLVMVersionFromName(entry.name) orelse continue;
+            if (best == null or version > best.?) best = version;
+        }
+    }
+    return best;
 }
 
-fn hasWindowsLLVMRuntime(b: *std.Build, directory: []const u8) bool {
-    if (@import("builtin").os.tag != .windows) return false;
-    const dir = std.Io.Dir.openDirAbsolute(b.graph.io, directory, .{}) catch return false;
+fn parseLLVMVersionFromName(name: []const u8) ?u32 {
+    const prefix = "libLLVM-";
+    if (!std.mem.startsWith(u8, name, prefix)) return null;
+    var end = prefix.len;
+    while (end < name.len and std.ascii.isDigit(name[end])) : (end += 1) {}
+    if (end == prefix.len) return null;
+    return std.fmt.parseInt(u32, name[prefix.len..end], 10) catch null;
+}
+
+fn llvmLibName(b: *std.Build, lib_dirs: []const []const u8) []const u8 {
+    const version = detectLLVMVersion(b, lib_dirs) orelse default_llvm_version;
+    return b.allocator.dupe(u8, if (@import("builtin").os.tag == .windows)
+        std.fmt.allocPrint(b.allocator, "libLLVM-{d}", .{version}) catch @panic("out of memory")
+    else
+        std.fmt.allocPrint(b.allocator, "LLVM-{d}", .{version}) catch @panic("out of memory")) catch @panic("out of memory");
+}
+
+/// Find the versioned LLVM runtime DLL (`libLLVM-<version>.dll`) in a
+/// directory, returning its file name when present.
+fn windowsLLVMDllName(b: *std.Build, directory: []const u8) ?[]const u8 {
+    var dir = std.Io.Dir.openDirAbsolute(b.graph.io, directory, .{ .iterate = true }) catch return null;
     defer dir.close(b.graph.io);
-    dir.access(b.graph.io, "libLLVM-22.dll", .{}) catch return false;
-    return true;
+    var best_name: ?[]const u8 = null;
+    var best_version: u32 = 0;
+    var it = dir.iterate();
+    while (it.next(b.graph.io) catch null) |entry| {
+        if (!std.mem.endsWith(u8, entry.name, ".dll")) continue;
+        const version = parseLLVMVersionFromName(entry.name) orelse continue;
+        if (version >= best_version) {
+            best_version = version;
+            // Entry names are only valid until the next iteration step.
+            best_name = b.allocator.dupe(u8, entry.name) catch @panic("out of memory");
+        }
+    }
+    return best_name;
 }
 
-fn explicitWindowsRuntimeDirectory(b: *std.Build, library_dir: []const u8) ?[]const u8 {
+fn windowsRuntimeInDirectory(b: *std.Build, directory: []const u8) ?WindowsRuntime {
+    const dll_name = windowsLLVMDllName(b, directory) orelse return null;
+    return .{ .dir = directory, .dll_name = dll_name };
+}
+
+fn explicitWindowsRuntimeDirectory(b: *std.Build, library_dir: []const u8) ?WindowsRuntime {
     if (@import("builtin").os.tag != .windows) return null;
-    if (hasWindowsLLVMRuntime(b, library_dir)) return library_dir;
+    if (windowsRuntimeInDirectory(b, library_dir)) |runtime| return runtime;
 
     if (std.ascii.eqlIgnoreCase(std.fs.path.basename(library_dir), "lib")) {
         const root = std.fs.path.dirname(library_dir) orelse return null;
         const bin_dir = std.fs.path.join(b.allocator, &.{ root, "bin" }) catch @panic("out of memory");
-        if (hasWindowsLLVMRuntime(b, bin_dir)) return bin_dir;
+        if (windowsRuntimeInDirectory(b, bin_dir)) |runtime| return runtime;
     }
     return null;
 }
 
-fn windowsRuntimeDirectoryForRoot(b: *std.Build, root: []const u8) ?[]const u8 {
+fn windowsRuntimeDirectoryForRoot(b: *std.Build, root: []const u8) ?WindowsRuntime {
     const bin_dir = std.fs.path.join(b.allocator, &.{ root, "bin" }) catch @panic("out of memory");
-    if (hasWindowsLLVMRuntime(b, bin_dir)) return bin_dir;
+    if (windowsRuntimeInDirectory(b, bin_dir)) |runtime| return runtime;
 
     const lib_dir = std.fs.path.join(b.allocator, &.{ root, "lib" }) catch @panic("out of memory");
-    if (hasWindowsLLVMRuntime(b, lib_dir)) return lib_dir;
+    if (windowsRuntimeInDirectory(b, lib_dir)) |runtime| return runtime;
     return null;
 }
 
-fn defaultWindowsRuntimeDirectory(b: *std.Build) ?[]const u8 {
+fn defaultWindowsRuntimeDirectory(b: *std.Build) ?WindowsRuntime {
     if (@import("builtin").os.tag != .windows) return null;
 
     if (b.graph.environ_map.get("LLVM_ROOT")) |root| {
-        if (windowsRuntimeDirectoryForRoot(b, root)) |directory| return directory;
+        if (windowsRuntimeDirectoryForRoot(b, root)) |runtime| return runtime;
     }
 
     if (b.graph.environ_map.get("PATH")) |path| {
@@ -208,23 +266,25 @@ fn defaultWindowsRuntimeDirectory(b: *std.Build) ?[]const u8 {
                 std.fs.path.dirname(entry) orelse continue
             else
                 entry;
-            if (windowsRuntimeDirectoryForRoot(b, root)) |directory| return directory;
+            if (windowsRuntimeDirectoryForRoot(b, root)) |runtime| return runtime;
         }
     }
 
     for (llvmSearchPaths(b)) |candidate| {
-        if (hasWindowsLLVMRuntime(b, candidate.lib_rel)) return candidate.lib_rel;
+        if (windowsRuntimeInDirectory(b, candidate.lib_rel)) |runtime| return runtime;
     }
     return null;
 }
 
-fn installWindowsLLVMRuntime(b: *std.Build, runtime_dir: []const u8) void {
+fn installWindowsLLVMRuntime(b: *std.Build, runtime: WindowsRuntime) void {
+    const runtime_dir = runtime.dir;
     const runtime_dlls = [_][]const u8{
-        "libLLVM-22.dll",
+        runtime.dll_name,
         "libffi-8.dll",
         "libwinpthread-1.dll",
         "libstdc++-6.dll",
         "libxml2-16.dll",
+        "libz-1.dll",
         "zlib1.dll",
         "libzstd.dll",
         "libgcc_s_seh-1.dll",
@@ -242,6 +302,20 @@ fn installWindowsLLVMRuntime(b: *std.Build, runtime_dir: []const u8) void {
 
         const install = b.addInstallBinFile(.{ .cwd_relative = source }, name);
         b.getInstallStep().dependOn(&install.step);
+    }
+
+    // LLVM 23 imports `libz-1.dll`, but MSYS2 ships the zlib runtime as
+    // `zlib1.dll`. Install it under the import name when the alias is absent
+    // so the built executable can start without MSYS2 on PATH.
+    {
+        const dir = std.Io.Dir.openDirAbsolute(b.graph.io, runtime_dir, .{}) catch return;
+        defer dir.close(b.graph.io);
+        dir.access(b.graph.io, "libz-1.dll", .{}) catch {
+            dir.access(b.graph.io, "zlib1.dll", .{}) catch return;
+            const source = std.fs.path.join(b.allocator, &.{ runtime_dir, "zlib1.dll" }) catch @panic("out of memory");
+            const install = b.addInstallBinFile(.{ .cwd_relative = source }, "libz-1.dll");
+            b.getInstallStep().dependOn(&install.step);
+        };
     }
 }
 
@@ -332,8 +406,8 @@ pub fn build(b: *std.Build) void {
     // standard location when the user invokes the "install" step (the default
     // step when running `zig build`).
     b.installArtifact(exe);
-    if (llvm_runtime_dir) |runtime_dir| {
-        installWindowsLLVMRuntime(b, runtime_dir);
+    if (llvm_runtime_dir) |runtime| {
+        installWindowsLLVMRuntime(b, runtime);
     } else if (@import("builtin").os.tag == .windows) {
         std.debug.print("warning: LLVM runtime DLL not found; ensure LLVM's bin directory is on PATH when running Elba\n", .{});
     }

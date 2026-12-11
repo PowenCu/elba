@@ -74,7 +74,7 @@ Elba is a statically-typed programming language designed for clarity, performanc
 
 ### Prerequisites
 - **Zig 0.17.1** ([Download](https://ziglang.org/download/))
-- **LLVM 22** for the currently linked compiler backend
+- **LLVM 23** for the currently linked compiler backend
 - **GCC or Clang** to build native executables through the C or LLVM backends
   (not required for interpreter-only use)
 - **PowerShell 7 (`pwsh`)** to run the cross-platform test scripts
@@ -97,7 +97,7 @@ zig build -Dllvm-include-dir=/path/to/llvm/include -Dllvm-lib-dir=/path/to/llvm/
 ./zig-out/bin/elba --version
 ```
 
-LLVM 22 development headers and libraries are required. On Windows, `zig build`
+LLVM 23 development headers and libraries are required. On Windows, `zig build`
 installs the LLVM runtime DLLs alongside `elba.exe` so the built compiler and test
 scripts can run without a separate `PATH` change. If a custom LLVM distribution
 uses additional runtime DLLs, keep its `bin` directory on `PATH`.
