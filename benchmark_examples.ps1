@@ -3,7 +3,8 @@
 
 param(
     [String]$Filter = "*.elba",
-    [Switch]$Verbose
+    [Switch]$Verbose,
+    [Switch]$Backends
 )
 
 $examplesDir = Join-Path $PSScriptRoot "examples"
@@ -33,45 +34,131 @@ if ($exampleFiles.Count -eq 0) {
 }
 
 Write-Host "=====================================" -ForegroundColor Cyan
-Write-Host "Elba Default-Interpreter Benchmark" -ForegroundColor Cyan
+if ($Backends) {
+    Write-Host "Elba Backend-Comparison Benchmark" -ForegroundColor Cyan
+} else {
+    Write-Host "Elba Default-Interpreter Benchmark" -ForegroundColor Cyan
+}
 Write-Host "=====================================" -ForegroundColor Cyan
 Write-Host "Testing $($exampleFiles.Count) example file(s)" -ForegroundColor Green
 Write-Host ""
 
+function Invoke-Timed {
+    param([String]$Command, [String[]]$Arguments)
+
+    $previousErrorAction = $ErrorActionPreference
+    $ErrorActionPreference = "Continue"
+    try {
+        $sw = [System.Diagnostics.Stopwatch]::StartNew()
+        $output = @(& $Command @Arguments 2>&1 | ForEach-Object {
+            if ($_ -is [Management.Automation.ErrorRecord]) {
+                $_.Exception.Message
+            } else {
+                $_.ToString()
+            }
+        })
+        $sw.Stop()
+        $exitCode = $LASTEXITCODE
+    } finally {
+        $ErrorActionPreference = $previousErrorAction
+    }
+    [pscustomobject]@{
+        ExitCode = $exitCode
+        Output = $output
+        Milliseconds = $sw.ElapsedMilliseconds
+    }
+}
+
+function Measure-Backend {
+    param([String]$Command, [String[]]$Arguments, [String[]]$ExpectedOutput)
+
+    $times = @()
+    $output = $null
+    for ($i = 0; $i -lt 3; $i++) {
+        $run = Invoke-Timed $Command $Arguments
+        if ($run.ExitCode -ne 0) {
+            throw "Program exited with code $($run.ExitCode)"
+        }
+        if ($null -ne $ExpectedOutput -and (($ExpectedOutput -join "`n") -cne ($run.Output -join "`n"))) {
+            throw "Output differs from AST backend"
+        }
+        $output = $run.Output
+        $times += $run.Milliseconds
+    }
+    [pscustomobject]@{
+        Average = ($times | Measure-Object -Average).Average
+        Output = $output
+    }
+}
+
 $totalTime = 0
 $results = @()
 $failed = 0
+$workDir = $null
+if ($Backends) {
+    $workDir = Join-Path ([IO.Path]::GetTempPath()) ("elba-benchmark-" + [Guid]::NewGuid().ToString("N"))
+    New-Item -ItemType Directory -Path $workDir | Out-Null
+}
 
-foreach ($file in $exampleFiles) {
-    $name = $file.Name
-    Write-Host -NoNewline "Benchmarking $name ... "
-    
-    try {
-        # Measure execution time (3 runs, take average)
-        $times = @()
-        for ($i = 0; $i -lt 3; $i++) {
-            $sw = [System.Diagnostics.Stopwatch]::StartNew()
-            & $elbaExe $file.FullName 2>&1 | Out-Null
-            $sw.Stop()
-            if ($LASTEXITCODE -ne 0) {
-                throw "Program exited with code $LASTEXITCODE"
+try {
+    foreach ($file in $exampleFiles) {
+        $name = $file.Name
+        Write-Host -NoNewline "Benchmarking $name ... "
+
+        try {
+            if ($Backends) {
+                $ast = Measure-Backend $elbaExe @("--no-bindings", $file.FullName) $null
+                $ir = Measure-Backend $elbaExe @("--compile", "--run-ir", "--no-bindings", $file.FullName) $ast.Output
+
+                $cBase = Join-Path $workDir ($file.BaseName + "-c")
+                $cCompile = Invoke-Timed $elbaExe @("--compile", "--compile-c", "--no-bindings", "-o", $cBase, $file.FullName)
+                $cExe = $cBase + $exeSuffix
+                if ($cCompile.ExitCode -ne 0 -or !(Test-Path -LiteralPath $cExe)) {
+                    throw "C compile failed"
+                }
+                $cRun = Measure-Backend $cExe @() $ast.Output
+
+                $llvmBase = Join-Path $workDir ($file.BaseName + "-llvm")
+                $llvmCompile = Invoke-Timed $elbaExe @("--compile", "--compile-llvm", "--no-bindings", "-o", $llvmBase, $file.FullName)
+                $llvmExe = $llvmBase + $exeSuffix
+                if ($llvmCompile.ExitCode -ne 0 -or !(Test-Path -LiteralPath $llvmExe)) {
+                    throw "LLVM compile failed"
+                }
+                $llvmRun = Measure-Backend $llvmExe @() $ast.Output
+
+                $rowTime = $ast.Average + $ir.Average + $cRun.Average + $llvmRun.Average
+                $totalTime += $rowTime
+                Write-Host "AST $([Math]::Round($ast.Average, 2))ms | IR $([Math]::Round($ir.Average, 2))ms | C $([Math]::Round($cRun.Average, 2))ms | LLVM $([Math]::Round($llvmRun.Average, 2))ms" -ForegroundColor Green
+                $results += @{
+                    Name = $name
+                    Ast = $ast.Average
+                    Ir = $ir.Average
+                    C = $cRun.Average
+                    Llvm = $llvmRun.Average
+                }
+            } else {
+                $run = Measure-Backend $elbaExe @($file.FullName) $null
+                $totalTime += $run.Average
+                Write-Host "$([Math]::Round($run.Average, 2))ms" -ForegroundColor Green
+                $results += @{
+                    Name = $name
+                    Time = $run.Average
+                }
             }
-            $times += $sw.ElapsedMilliseconds
+        } catch {
+            Write-Host "ERROR" -ForegroundColor Red
+            $failed++
+            if ($Verbose) {
+                Write-Host "  $($_.Exception.Message)" -ForegroundColor DarkRed
+            }
         }
-        
-        $avgTime = ($times | Measure-Object -Average).Average
-        $totalTime += $avgTime
-        
-        Write-Host "$([Math]::Round($avgTime, 2))ms" -ForegroundColor Green
-        $results += @{
-            Name = $name
-            Time = $avgTime
-        }
-    } catch {
-        Write-Host "ERROR" -ForegroundColor Red
-        $failed++
-        if ($Verbose) {
-            Write-Host "  $($_.Exception.Message)" -ForegroundColor DarkRed
+    }
+} finally {
+    if ($workDir) {
+        $resolvedWorkDir = [IO.Path]::GetFullPath($workDir)
+        $resolvedTempDir = [IO.Path]::GetFullPath([IO.Path]::GetTempPath())
+        if ($resolvedWorkDir.StartsWith($resolvedTempDir, [StringComparison]::OrdinalIgnoreCase)) {
+            Remove-Item -LiteralPath $resolvedWorkDir -Recurse -Force -ErrorAction SilentlyContinue
         }
     }
 }
@@ -81,9 +168,15 @@ Write-Host "=====================================" -ForegroundColor Cyan
 Write-Host "Benchmark Results (avg of 3 runs):" -ForegroundColor Cyan
 Write-Host "=====================================" -ForegroundColor Cyan
 
-# Sort by time (slowest first)
-$results | Sort-Object Time -Descending | ForEach-Object {
-    Write-Host "$($_.Name): $([Math]::Round($_.Time, 2))ms" -ForegroundColor Green
+if ($Backends) {
+    $results | Sort-Object Ast -Descending | ForEach-Object {
+        Write-Host "$($_.Name): AST $([Math]::Round($_.Ast, 2))ms | IR $([Math]::Round($_.Ir, 2))ms | C $([Math]::Round($_.C, 2))ms | LLVM $([Math]::Round($_.Llvm, 2))ms" -ForegroundColor Green
+    }
+} else {
+    # Sort by time (slowest first)
+    $results | Sort-Object Time -Descending | ForEach-Object {
+        Write-Host "$($_.Name): $([Math]::Round($_.Time, 2))ms" -ForegroundColor Green
+    }
 }
 
 Write-Host ""

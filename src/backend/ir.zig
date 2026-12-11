@@ -156,6 +156,7 @@ pub const Opcode = enum {
     result_err, // Wrap value as err(payload)
     result_is_err, // Check if result is err
     result_unwrap_ok, // Extract ok payload (error if err)
+    result_unwrap_err, // Extract err payload (error if ok)
 
     // Future operations
     future_wrap, // Wrap value as Future<T>

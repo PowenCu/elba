@@ -703,7 +703,10 @@ pub const Interpreter = struct {
                                 .null_value => std.debug.print("null\n", .{}),
                                 .array => std.debug.print("[array]\n", .{}),
                                 .struct_val => |fields| std.debug.print("[struct with {d} fields]\n", .{fields.len}),
-                                .tagged => std.debug.print("[tagged]\n", .{}),
+                                .tagged => |tagged| {
+                                    try printIrValue(tagged.payload);
+                                    std.debug.print("\n", .{});
+                                },
                                 .result_ok => |payload| {
                                     std.debug.print("ok(", .{});
                                     try printIrValue(payload.*);
@@ -730,7 +733,7 @@ pub const Interpreter = struct {
                                 .null_value => std.debug.print("null", .{}),
                                 .array => std.debug.print("[array]", .{}),
                                 .struct_val => |fields| std.debug.print("[struct with {d} fields]", .{fields.len}),
-                                .tagged => std.debug.print("[tagged]", .{}),
+                                .tagged => |tagged| try printIrValue(tagged.payload),
                                 .result_ok => |payload| {
                                     std.debug.print("ok(", .{});
                                     try printIrValue(payload.*);
@@ -1012,6 +1015,12 @@ pub const Interpreter = struct {
                     if (value != .result_ok) return error.TypeError;
                     try self.stack.append(self.allocator, value.result_ok.*);
                     if (self.verbose) std.debug.print(" -> ok payload\n", .{});
+                },
+                .result_unwrap_err => {
+                    const value = self.stack.pop() orelse return error.StackUnderflow;
+                    if (value != .result_err) return error.TypeError;
+                    try self.stack.append(self.allocator, value.result_err.*);
+                    if (self.verbose) std.debug.print(" -> err payload\n", .{});
                 },
                 .future_wrap => {
                     const payload = self.stack.pop() orelse return error.StackUnderflow;

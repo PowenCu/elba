@@ -476,6 +476,92 @@ pub const IrGenerator = struct {
             },
             .array => |element_type| try self.emitArrayPrintValue(value_name, element_type.*),
             .user_type, .generic_instance => try self.emitStructPrintValue(value_name, resolved),
+            .optional => |inner| {
+                const payload_name = try self.nextTempName("print_optional");
+                try self.builder.emitWithString(.load_var, value_name, 0, 0);
+                try self.builder.emit(.optional_is_null, 0, 0, 0);
+                const not_null = self.builder.position();
+                try self.builder.emit(.jump_if_false, 0, 0, 0);
+                try self.emitPrintText("null");
+                const done = self.builder.position();
+                try self.builder.emit(.jump, 0, 0, 0);
+                self.builder.patchJump(not_null, self.builder.position());
+                try self.builder.emitWithString(.load_var, value_name, 0, 0);
+                try self.builder.emit(.optional_unwrap, 0, 0, 0);
+                try self.builder.emitWithString(.store_var, payload_name, 0, 0);
+                try self.emitPrintValueFromVariable(payload_name, inner.*, nested);
+                self.builder.patchJump(done, self.builder.position());
+            },
+            .union_type => |members| {
+                const payload_name = try self.nextTempName("print_union");
+                var end_jumps = std.ArrayList(usize).initCapacity(self.allocator, 4) catch unreachable;
+                defer end_jumps.deinit(self.allocator);
+                for (members) |member| {
+                    const resolved_member = self.resolveAlias(member);
+                    const descriptor = try self.typeDescriptor(resolved_member);
+                    try self.builder.emitWithString(.load_var, value_name, 0, 0);
+                    try self.builder.emitFullWithString(
+                        .type_check,
+                        descriptor,
+                        runtimeTypeCheckId(resolved_member),
+                        0,
+                        ir.encodeValueType(.union_type),
+                    );
+                    const matched = self.builder.position();
+                    try self.builder.emit(.jump_if_false, 0, 0, 0);
+                    try self.builder.emitWithString(.load_var, value_name, 0, 0);
+                    try self.builder.emit(.optional_unwrap, 0, 0, 0);
+                    try self.builder.emitWithString(.store_var, payload_name, 0, 0);
+                    try self.emitPrintValueFromVariable(payload_name, resolved_member, nested);
+                    try end_jumps.append(self.allocator, self.builder.position());
+                    try self.builder.emit(.jump, 0, 0, 0);
+                    self.builder.patchJump(matched, self.builder.position());
+                }
+                try self.emitPrintText("?");
+                const end_pos = self.builder.position();
+                for (end_jumps.items) |jump_pos| self.builder.patchJump(jump_pos, end_pos);
+            },
+            .result => |result_type| {
+                const ok_name = try self.nextTempName("print_result_ok");
+                const err_name = try self.nextTempName("print_result_err");
+                try self.builder.emitWithString(.load_var, value_name, 0, 0);
+                try self.builder.emit(.result_is_err, 0, 0, 0);
+                const is_err = self.builder.position();
+                try self.builder.emit(.jump_if_false, 0, 0, 0);
+                try self.emitPrintText("err(");
+                if (self.resolveAlias(result_type.err_type.*) == .unknown) {
+                    try self.emitPrintText("?");
+                } else {
+                    try self.builder.emitWithString(.load_var, value_name, 0, 0);
+                    try self.builder.emit(.result_unwrap_err, 0, 0, 0);
+                    try self.builder.emitWithString(.store_var, err_name, 0, 0);
+                    try self.emitPrintValueFromVariable(err_name, result_type.err_type.*, nested);
+                }
+                try self.emitPrintText(")");
+                const done = self.builder.position();
+                try self.builder.emit(.jump, 0, 0, 0);
+                self.builder.patchJump(is_err, self.builder.position());
+                try self.emitPrintText("ok(");
+                if (self.resolveAlias(result_type.ok_type.*) == .unknown) {
+                    try self.emitPrintText("?");
+                } else {
+                    try self.builder.emitWithString(.load_var, value_name, 0, 0);
+                    try self.builder.emit(.result_unwrap_ok, 0, 0, 0);
+                    try self.builder.emitWithString(.store_var, ok_name, 0, 0);
+                    try self.emitPrintValueFromVariable(ok_name, result_type.ok_type.*, nested);
+                }
+                try self.emitPrintText(")");
+                self.builder.patchJump(done, self.builder.position());
+            },
+            .future => |inner| {
+                const payload_name = try self.nextTempName("print_future");
+                try self.emitPrintText("future(");
+                try self.builder.emitWithString(.load_var, value_name, 0, 0);
+                try self.builder.emit(.future_unwrap, 0, 0, 0);
+                try self.builder.emitWithString(.store_var, payload_name, 0, 0);
+                try self.emitPrintValueFromVariable(payload_name, inner.*, nested);
+                try self.emitPrintText(")");
+            },
             else => unreachable,
         }
     }
@@ -485,6 +571,21 @@ pub const IrGenerator = struct {
         const resolved = self.resolveAlias(typ);
         if (resolved == .int or resolved == .float or resolved == .string or resolved == .bool) return true;
         if (resolved == .array) return self.canPrintAggregateType(resolved.array.*, depth + 1);
+        if (resolved == .optional) return self.canPrintAggregateType(resolved.optional.*, depth + 1);
+        if (resolved == .future) return self.canPrintAggregateType(resolved.future.*, depth + 1);
+        if (resolved == .union_type) {
+            for (resolved.union_type) |member| {
+                if (!self.canPrintAggregateType(member, depth + 1)) return false;
+            }
+            return true;
+        }
+        if (resolved == .result) {
+            const ok_printable = self.resolveAlias(resolved.result.ok_type.*) == .unknown or
+                self.canPrintAggregateType(resolved.result.ok_type.*, depth + 1);
+            const err_printable = self.resolveAlias(resolved.result.err_type.*) == .unknown or
+                self.canPrintAggregateType(resolved.result.err_type.*, depth + 1);
+            return ok_printable and err_printable;
+        }
         const instance = structInstanceFromType(resolved) orelse return false;
         const field_types = self.struct_field_types.get(instance.name) orelse return false;
         const type_params = self.struct_type_params.get(instance.name) orelse &.{};
@@ -1809,6 +1910,18 @@ pub const IrGenerator = struct {
                                 argument_type,
                                 std.mem.eql(u8, call.name, "println"),
                             );
+                            return;
+                        }
+                        if ((argument_type == .optional or argument_type == .union_type or
+                            argument_type == .result or argument_type == .future) and
+                            self.canPrintAggregateType(argument_type, 0))
+                        {
+                            const value_name = try self.nextTempName("print_tagged");
+                            try self.genExpr(call.arguments[0]);
+                            try self.builder.emitWithString(.store_var, value_name, 0, 0);
+                            try self.emitPrintValueFromVariable(value_name, argument_type, false);
+                            if (std.mem.eql(u8, call.name, "println")) try self.emitPrintText("\n");
+                            try self.builder.emit(.load_null, 0, 0, 0);
                             return;
                         }
                     }

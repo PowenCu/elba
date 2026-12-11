@@ -273,7 +273,7 @@ take    from
 
 | Category | Signatures |
 |----------|------------|
-| Output | `print(value) -> unit`, `println(value) -> unit` (scalars and recursively nested printable arrays/structs; optional and union values are excluded) |
+| Output | `print(value) -> unit`, `println(value) -> unit` (scalars, recursively nested printable arrays/structs, and printable optional, union, `Result`, and `Future` values) |
 | Strings | `str_len(str) -> int`, `str_concat(str, str) -> str`, `str_substring(str, int, int) -> str` |
 | String helpers | `str_split(str, str) -> []str`, `str_trim(str) -> str`, `str_contains(str, str) -> bool` |
 | Parsing | `str_to_int(str) -> int`, `str_to_float(str) -> float` |

@@ -1366,6 +1366,21 @@ fn isPrintableAggregateTypeDepth(typ: Type, env: *TypeEnvironment, depth: usize)
     const resolved = resolveTypeAlias(typ, env);
     if (isPrintableScalarType(resolved)) return true;
     if (resolved == .array) return isPrintableAggregateTypeDepth(resolved.array.*, env, depth + 1);
+    if (resolved == .optional) return isPrintableAggregateTypeDepth(resolved.optional.*, env, depth + 1);
+    if (resolved == .future) return isPrintableAggregateTypeDepth(resolved.future.*, env, depth + 1);
+    if (resolved == .union_type) {
+        for (resolved.union_type) |member| {
+            if (!isPrintableAggregateTypeDepth(member, env, depth + 1)) return false;
+        }
+        return true;
+    }
+    if (resolved == .result) {
+        const ok_printable = resolveTypeAlias(resolved.result.ok_type.*, env) == .unknown or
+            isPrintableAggregateTypeDepth(resolved.result.ok_type.*, env, depth + 1);
+        const err_printable = resolveTypeAlias(resolved.result.err_type.*, env) == .unknown or
+            isPrintableAggregateTypeDepth(resolved.result.err_type.*, env, depth + 1);
+        return ok_printable and err_printable;
+    }
     if (resolved == .user_type) {
         const definition = env.structs.get(resolved.user_type) orelse return false;
         var fields = definition.fields.iterator();

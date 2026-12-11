@@ -1170,6 +1170,21 @@ pub const LLVMCodeGen = struct {
                 const payload_ptr = c.LLVMBuildGEP2(self.builder, self.i64_type, tagged_ptr, payload_index[0..].ptr, 1, "payload_ptr");
                 try self.stack.append(self.allocator, c.LLVMBuildLoad2(self.builder, self.i64_type, payload_ptr, "result_ok_payload"));
             },
+            .result_unwrap_err => {
+                const tagged_value = self.toI64(self.stack.pop() orelse return error.StackUnderflow);
+                const is_null = c.LLVMBuildICmp(self.builder, c.LLVMIntEQ, tagged_value, c.LLVMConstInt(self.i64_type, 0, 0), "result_is_null");
+                const tagged_ptr = c.LLVMBuildIntToPtr(self.builder, tagged_value, self.ptr_type, "tagged_ptr");
+                var tag_index = [_]c.LLVMValueRef{c.LLVMConstInt(self.i64_type, 0, 0)};
+                const tag_ptr = c.LLVMBuildGEP2(self.builder, self.i64_type, tagged_ptr, tag_index[0..].ptr, 1, "tag_ptr");
+                const tag = c.LLVMBuildLoad2(self.builder, self.i64_type, tag_ptr, "result_tag");
+                const err_tag: i64 = @as(i64, @backingInt(ir.ValueType.result)) + 101;
+                const is_err_tag = c.LLVMBuildICmp(self.builder, c.LLVMIntEQ, tag, c.LLVMConstInt(self.i64_type, @bitCast(err_tag), 0), "result_is_err_tag");
+                const is_ok = c.LLVMBuildOr(self.builder, is_null, c.LLVMBuildNot(self.builder, is_err_tag, "result_not_err"), "result_is_ok");
+                try self.emitRuntimeGuardWithMessage(is_ok, "Cannot unwrap ok result!");
+                var payload_index = [_]c.LLVMValueRef{c.LLVMConstInt(self.i64_type, 1, 0)};
+                const payload_ptr = c.LLVMBuildGEP2(self.builder, self.i64_type, tagged_ptr, payload_index[0..].ptr, 1, "payload_ptr");
+                try self.stack.append(self.allocator, c.LLVMBuildLoad2(self.builder, self.i64_type, payload_ptr, "result_err_payload"));
+            },
             .future_unwrap => {
                 const tagged_value = self.toI64(self.stack.pop() orelse return error.StackUnderflow);
                 const is_null = c.LLVMBuildICmp(self.builder, c.LLVMIntEQ, tagged_value, c.LLVMConstInt(self.i64_type, 0, 0), "future_is_null");

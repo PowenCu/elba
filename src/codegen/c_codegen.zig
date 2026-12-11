@@ -206,7 +206,7 @@ pub const CCodeGen = struct {
                     },
                     .array_new, .array_get, .array_set => self.uses_arrays = true,
                     .struct_new, .field_get, .field_set => self.uses_structs = true,
-                    .optional_wrap, .optional_unwrap, .optional_is_null, .result_ok, .result_err, .result_is_err, .result_unwrap_ok, .future_wrap, .future_unwrap => self.uses_tagged_values = true,
+                    .optional_wrap, .optional_unwrap, .optional_is_null, .result_ok, .result_err, .result_is_err, .result_unwrap_ok, .result_unwrap_err, .future_wrap, .future_unwrap => self.uses_tagged_values = true,
                     .type_check => {
                         const checked_type = ir.decodeValueType(inst.operand3);
                         if (checked_type == .optional or checked_type == .union_type) self.uses_tagged_values = true;
@@ -2029,6 +2029,23 @@ pub const CCodeGen = struct {
                 try self.write("if (!tagged || tagged->tag != ");
                 try self.writeInt(@as(i64, @backingInt(ValueType.result)) + 100);
                 try self.writeLine(") elba_arithmetic_error(\"Cannot unwrap err result!\");");
+                try self.writeIndent();
+                try self.writeLine("elba_check_stack_overflow();");
+                try self.writeIndent();
+                try self.writeLine("stack[stack_top++].bits = tagged->bits;");
+                self.indent_level -= 1;
+                try self.writeIndent();
+                try self.writeLine("}");
+            },
+            .result_unwrap_err => {
+                try self.writeLine("{");
+                self.indent_level += 1;
+                try self.writeIndent();
+                try self.writeLine("ElbaTaggedValue* tagged = (ElbaTaggedValue*)elba_pop_ptr();");
+                try self.writeIndent();
+                try self.write("if (!tagged || tagged->tag != ");
+                try self.writeInt(@as(i64, @backingInt(ValueType.result)) + 101);
+                try self.writeLine(") elba_arithmetic_error(\"Cannot unwrap ok result!\");");
                 try self.writeIndent();
                 try self.writeLine("elba_check_stack_overflow();");
                 try self.writeIndent();

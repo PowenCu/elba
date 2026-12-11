@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- 🖨️ **Printable Tagged Values**
+  - `print`/`println` now accept optional, union, `Result`, and `Future` values (including nested in arrays and structs) with identical output across the AST, IR, C, and LLVM backends; optionals print their payload or `null`, results print as `ok(payload)`/`err(payload)`, and futures print as `future(payload)`
+- 📦 **Release Checksums**
+  - The release workflow now publishes a `.sha256` sidecar file next to each binary archive
+- 📊 **Backend-Comparison Benchmarks**
+  - `benchmark_examples.ps1 -Backends` measures AST, IR, C, and LLVM execution time per example and verifies output parity against the AST backend
+
+### Fixed
+- 🐛 **Async Early-Return Wrapping (AST Interpreter)**
+  - Async functions returning via an explicit `return` statement now correctly wrap the result in a `Future` in the AST interpreter, matching the other backends
+
 ## [0.2.1] - 2026-12-11
 
 ### Changed

@@ -758,7 +758,13 @@ pub fn evalExpr(expr: *const Expr, env: *Environment) error{ UndefinedVariable, 
             // Execute function body - catch early return
             const result = if (evalExpr(fn_value.body, &fn_env)) |value| value else |err| {
                 if (err == error.EarlyReturn) {
-                    return fn_env.return_value orelse Value{ .unit = {} };
+                    const early = fn_env.return_value orelse Value{ .unit = {} };
+                    if (fn_value.is_async) {
+                        const boxed = try env.allocator.create(Value);
+                        boxed.* = early;
+                        return Value{ .future = boxed };
+                    }
+                    return early;
                 } else {
                     return err;
                 }

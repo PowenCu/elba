@@ -1,0 +1,59 @@
+struct Point {
+    x: int;
+    y: int;
+}
+
+struct Holder {
+    maybe: int?;
+    label: str;
+}
+
+fn make_ok() -> Result<int, str> {
+    return ok(42);
+}
+
+fn make_err() -> Result<int, str> {
+    return err("boom");
+}
+
+fn make_point_result() -> Result<Point, str> {
+    return ok(Point { x: 1; y: 2 });
+}
+
+async fn compute() -> int {
+    return 7;
+}
+
+let maybe: int? = 5;
+println(maybe);
+let nothing: int? = null;
+println(nothing);
+let text: str? = "hi";
+println(text);
+
+let value: int | str = "hello";
+println(value);
+let number: int | str = 3;
+println(number);
+
+let point_or_text: Point | str = Point { x: 3; y: 4 };
+println(point_or_text);
+
+println(make_ok());
+println(make_err());
+println(make_point_result());
+
+let pending = compute();
+println(pending);
+
+let holder = Holder { maybe: 9; label: "box" };
+println(holder);
+
+let empty_holder = Holder { maybe: null; label: "empty" };
+println(empty_holder);
+
+let items: []int? = [1, 2, 3];
+println(items);
+
+let points: []Point = [Point { x: 5; y: 6 }];
+println(points);
