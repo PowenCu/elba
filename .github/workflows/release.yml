@@ -1,0 +1,175 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        os:
+          - ubuntu-24.04
+          - windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install LLVM 23 and GCC on Linux
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ca-certificates curl gnupg
+          curl -fsSL https://apt.llvm.org/llvm-snapshot.gpg.key |
+            sudo gpg --dearmor --yes -o /usr/share/keyrings/llvm-archive-keyring.gpg
+          echo "deb [signed-by=/usr/share/keyrings/llvm-archive-keyring.gpg] https://apt.llvm.org/noble/ llvm-toolchain-noble-23 main" |
+            sudo tee /etc/apt/sources.list.d/llvm-23.list
+          sudo apt-get update
+          sudo apt-get install -y llvm-23-dev gcc
+
+      - name: Install LLVM and GCC on Windows
+        id: msys2
+        if: runner.os == 'Windows'
+        uses: msys2/setup-msys2@v2
+        with:
+          msystem: UCRT64
+          update: true
+          install: mingw-w64-ucrt-x86_64-llvm mingw-w64-ucrt-x86_64-llvm-tools mingw-w64-ucrt-x86_64-gcc
+
+      - name: Add LLVM and GCC to PATH
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          "${{ steps.msys2.outputs.msys2-location }}\ucrt64\bin" |
+            Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+          "C:\msys64\ucrt64\bin" |
+            Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+
+      - name: Install Zig 0.17.1
+        shell: pwsh
+        run: |
+          $version = "0.17.1"
+          $destination = Join-Path $env:RUNNER_TEMP "zig"
+          New-Item -ItemType Directory -Path $destination -Force | Out-Null
+
+          if ($IsWindows) {
+            $archive = Join-Path $env:RUNNER_TEMP "zig-windows.zip"
+            Invoke-WebRequest "https://ziglang.org/download/$version/zig-x86_64-windows-$version.zip" -OutFile $archive
+            Expand-Archive -Path $archive -DestinationPath $destination
+            $zigDirectory = Join-Path $destination "zig-x86_64-windows-$version"
+          } else {
+            $archive = Join-Path $env:RUNNER_TEMP "zig-linux.tar.xz"
+            Invoke-WebRequest "https://ziglang.org/download/$version/zig-x86_64-linux-$version.tar.xz" -OutFile $archive
+            tar -xf $archive -C $destination
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            $zigDirectory = Join-Path $destination "zig-x86_64-linux-$version"
+          }
+
+          $zigDirectory | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+
+      - name: Verify tag matches VERSION
+        shell: pwsh
+        run: |
+          $version = (Get-Content VERSION -Raw).Trim()
+          $expectedTag = "v$version"
+          if ($env:GITHUB_REF_NAME -ne $expectedTag) {
+            throw "Release tag $env:GITHUB_REF_NAME does not match VERSION $version."
+          }
+          "ELBA_VERSION=$version" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+
+      - name: Build release binary
+        run: zig build -Doptimize=ReleaseSafe
+
+      - name: Smoke-test binary
+        shell: pwsh
+        run: |
+          $exeSuffix = if ($IsWindows) { ".exe" } else { "" }
+          $elbaExe = Join-Path $PWD "zig-out/bin/elba$exeSuffix"
+          & $elbaExe --version
+          if ($LASTEXITCODE -ne 0) { throw "elba --version failed" }
+          & $elbaExe --no-bindings examples/hello_world.elba
+          if ($LASTEXITCODE -ne 0) { throw "hello_world.elba failed" }
+
+      - name: Package Windows archive
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $stage = Join-Path $env:RUNNER_TEMP "package"
+          New-Item -ItemType Directory -Path $stage -Force | Out-Null
+          Copy-Item "zig-out/bin/elba.exe" $stage
+          Copy-Item "zig-out/bin/*.dll" $stage
+          $archive = "elba-$env:ELBA_VERSION-windows-x86_64.zip"
+          Compress-Archive -Path (Join-Path $stage "*") -DestinationPath $archive
+          "ARCHIVE=$archive" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+
+      - name: Package Linux archive
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          stage="$(mktemp -d)"
+          cp zig-out/bin/elba "$stage/"
+          # Bundle the LLVM runtime so the binary runs without a system LLVM 23.
+          cp /usr/lib/llvm-23/lib/libLLVM-23.so* "$stage/" 2>/dev/null || true
+          archive="elba-${ELBA_VERSION}-linux-x86_64.tar.gz"
+          tar -czf "$archive" -C "$stage" .
+          echo "ARCHIVE=$archive" >> "$GITHUB_ENV"
+
+      - name: Upload archive
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ env.ARCHIVE }}
+          path: ${{ env.ARCHIVE }}
+          if-no-files-found: error
+
+  release:
+    name: Publish GitHub Release
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Download archives
+        uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+          merge-multiple: true
+
+      - name: Extract release notes from CHANGELOG
+        shell: pwsh
+        run: |
+          $version = (Get-Content VERSION -Raw).Trim()
+          $lines = Get-Content CHANGELOG.md
+          $start = -1
+          $end = $lines.Count
+          for ($i = 0; $i -lt $lines.Count; $i++) {
+            if ($lines[$i] -match "^## \[$([regex]::Escape($version))\](\s|$)") { $start = $i; break }
+          }
+          if ($start -lt 0) { throw "No CHANGELOG section found for version $version" }
+          for ($i = $start + 1; $i -lt $lines.Count; $i++) {
+            if ($lines[$i] -match '^## (\[|Future Roadmap)') { $end = $i; break }
+          }
+          $notes = ($lines[($start + 1)..($end - 1)] -join "`n").Trim() + "`n"
+          $notesFile = Join-Path $env:RUNNER_TEMP "release-notes.md"
+          Set-Content -Path $notesFile -Value $notes -Encoding utf8
+          "NOTES_FILE=$notesFile" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          "ELBA_VERSION=$version" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+
+      - name: Publish release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ github.ref_name }}
+          name: Elba ${{ env.ELBA_VERSION }}
+          body_path: ${{ env.NOTES_FILE }}
+          files: artifacts/*
+          fail_on_unmatched_files: true
