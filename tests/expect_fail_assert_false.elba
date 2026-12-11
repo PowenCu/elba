@@ -1,0 +1,2 @@
+// assert(false, ...) fails at runtime.
+assert(false, "boom");

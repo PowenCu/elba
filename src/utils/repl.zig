@@ -2,6 +2,7 @@ const std = @import("std");
 const Lexer = @import("../frontend/lexer.zig").Lexer;
 const Parser = @import("../frontend/parser.zig").Parser;
 const interpreter = @import("../backend/interpreter.zig");
+const program_args = @import("../backend/program_args.zig");
 const typechecker = @import("../frontend/typechecker.zig");
 const Value = @import("../frontend/ast.zig").Value;
 const Stmt = @import("../frontend/ast.zig").Stmt;
@@ -56,6 +57,7 @@ pub fn printValue(value: Value) void {
 }
 
 pub fn run(allocator: std.mem.Allocator, io: std.Io) !void {
+    program_args.io = io;
     cli.printBanner();
 
     // Arena allocator for AST

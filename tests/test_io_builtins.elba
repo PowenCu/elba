@@ -1,0 +1,20 @@
+// I/O builtins: get_args, read_line, assert
+// Run with: two program arguments and two stdin lines (see .args/.stdin).
+
+const args: []str = get_args();
+println(int_to_str(array_len(args)));
+for (a in args) {
+    println(a);
+}
+
+const first: str = read_line();
+const second: str = read_line();
+const third: str = read_line();
+println(str_concat("first=", first));
+println(str_concat("second=", second));
+println(str_concat("third=", third));
+
+assert(array_len(args) == 2, "expected two program arguments");
+assert(first == "alpha", "first line should be alpha");
+assert(third == "", "read_line at EOF should be empty");
+println("assertions passed");

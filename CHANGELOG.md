@@ -7,7 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-11
+
 ### Added
+- 🔢 **Bitwise Operators and Compound Assignment**
+  - `&`, `|`, `^`, `<<`, `>>`, and prefix `~` on `int` operands with runtime-checked shift amounts (0–63), plus `+=`, `-=`, `*=`, `/=`, `%=`, `**=`, `<<=`, `>>=`, `&=`, `|=`, `^=` for variables, struct fields, and array elements, across all backends
+- ⌨️ **I/O and Process Builtins**
+  - `read_line()` reads a stdin line (empty at EOF), `get_args()` returns the program arguments after the script path, `exit(code)` terminates with a status code, and `assert(condition, message)` fails with a message when the condition is false
+  - Positional CLI arguments after the script path are now program arguments instead of overwriting the file path
+- 🔤 **String Indexing**
+  - `s[i]` and `str_char_at(s, i)` return a one-character string at a byte index with bounds checks on all backends
 - 🧩 **Result Match Patterns**
   - `ok(payload)` / `err(payload)` patterns bind or discard result payloads in `match`, with exhaustiveness requiring both sides or a catch-all
 - ⏳ **Async Generic Functions**

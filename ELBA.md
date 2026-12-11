@@ -99,7 +99,10 @@ type_args   ::= "<" type ( "," type )* ">"
 expr        ::= assignment
 
 assignment  ::= IDENT "=" assignment
+              | IDENT compound_op "=" assignment
               | coalesce
+
+compound_op ::= "+" | "-" | "*" | "/" | "%" | "**" | "<<" | ">>" | "&" | "|" | "^"
 
 coalesce    ::= logical_or ( "??" coalesce )?
 
@@ -107,12 +110,20 @@ logical_or  ::= logical_and ( "||" logical_and )*
 
 logical_and ::= equality ( "&&" equality )*
 
-equality    ::= comparison ( ( "==" | "!=" ) comparison )*
+equality    ::= bit_or ( ( "==" | "!=" ) bit_or )*
 
-comparison  ::= add_sub ( comp_op add_sub )*
-              | add_sub "is" "not"? type
+bit_or      ::= bit_xor ( "|" bit_xor )*
+
+bit_xor     ::= bit_and ( "^" bit_and )*
+
+bit_and     ::= comparison ( "&" comparison )*
+
+comparison  ::= shift ( comp_op shift )*
+              | shift "is" "not"? type
 
 comp_op     ::= "<" | "<=" | ">" | ">="
+
+shift       ::= add_sub ( ( "<<" | ">>" ) add_sub )*
 
 add_sub     ::= mul_div ( ( "+" | "-" ) mul_div )*
 
@@ -122,6 +133,7 @@ power       ::= unary ( "**" power )?      (* right-associative *)
 
 unary       ::= "!" unary
               | "-" unary
+              | "~" unary
               | "await" unary
               | postfix
 
@@ -240,9 +252,10 @@ take    from
 | Token | Literal |
 |-------|---------|
 | `+` `-` `*` `/` `%` `**` | arithmetic |
+| `&` `\|` `^` `<<` `>>` `~` | bitwise (int operands only) |
 | `==` `!=` `<` `<=` `>` `>=` | comparison |
 | `&&` `\|\|` `!` | logical |
-| `=` | assignment |
+| `=` `+=` `-=` `*=` `/=` `%=` `**=` `<<=` `>>=` `&=` `\|=` `^=` | assignment |
 | `->` | return type arrow |
 | `=>` | match arm arrow |
 | `..` | range separator (in patterns) |
@@ -258,18 +271,22 @@ take    from
 
 | Level | Operators | Associativity |
 |-------|-----------|---------------|
-| 1 (lowest) | `=` | Right |
+| 1 (lowest) | `=` `+=` `-=` `*=` `/=` `%=` `**=` `<<=` `>>=` `&=` `\|=` `^=` | Right |
 | 2 | `??` | Right |
 | 3 | `\|\|` | Left |
 | 4 | `&&` | Left |
 | 5 | `==` `!=` | Left |
-| 6 | `<` `<=` `>` `>=` `is` `is not` | Left |
-| 7 | `+` `-` | Left |
-| 8 | `*` `/` `%` | Left |
-| 9 | `**` | Right |
-| 10 | `!` `-` `await` (prefix unary) | Right |
-| 11 | `.field` `.method()` `[index]` postfix `!` `?` | Left |
-| 12 (highest) | literals, identifiers, `()`, blocks | — |
+| 6 | `\|` (bitwise OR) | Left |
+| 7 | `^` (bitwise XOR) | Left |
+| 8 | `&` (bitwise AND) | Left |
+| 9 | `<` `<=` `>` `>=` `is` `is not` | Left |
+| 10 | `<<` `>>` | Left |
+| 11 | `+` `-` | Left |
+| 12 | `*` `/` `%` | Left |
+| 13 | `**` | Right |
+| 14 | `!` `-` `~` `await` (prefix unary) | Right |
+| 15 | `.field` `.method()` `[index]` postfix `!` `?` | Left |
+| 16 (highest) | literals, identifiers, `()`, blocks | — |
 
 ---
 
@@ -278,8 +295,10 @@ take    from
 | Category | Signatures |
 |----------|------------|
 | Output | `print(value) -> unit`, `println(value) -> unit` (scalars, recursively nested printable arrays/structs, and printable optional, union, `Result`, and `Future` values) |
-| Strings | `str_len(str) -> int`, `str_concat(str, str) -> str`, `str_substring(str, int, int) -> str` |
+| Strings | `str_len(str) -> int`, `str_concat(str, str) -> str`, `str_substring(str, int, int) -> str`, `str_char_at(str, int) -> str` |
 | String helpers | `str_split(str, str) -> []str`, `str_trim(str) -> str`, `str_contains(str, str) -> bool` |
+| Input | `read_line() -> str`, `get_args() -> []str` |
+| Process | `exit(int) -> unit`, `assert(bool, str) -> unit` |
 | Parsing | `str_to_int(str) -> int`, `str_to_float(str) -> float` |
 | Formatting | `int_to_str(int) -> str`, `float_to_str(float) -> str`, `bool_to_str(bool) -> str` |
 | Conversion | `int_to_float(int) -> float`, `float_to_int(float) -> int` |
@@ -287,13 +306,16 @@ take    from
 | Float math | `sqrt(float) -> float`, `floor(float) -> float`, `ceil(float) -> float` |
 | Arrays | `array_len([]T) -> int`, `array_push([]T, T) -> []T`, `array_pop([]T) -> []T`, `array_slice([]T, int, int) -> []T` |
 
-Substring and array-slice end indices are exclusive. `str_split` treats its delimiter as a complete string and rejects an empty delimiter. Parsing consumes the entire input; leading whitespace, trailing characters, overflow, and non-finite float results are runtime errors. `float_to_int` truncates toward zero and rejects non-finite or out-of-range values. Integer `abs` rejects the minimum signed integer because its positive value is not representable. Array helpers are functional: they return a new array and leave the input array unchanged. `array_pop` rejects an empty array.
+Substring and array-slice end indices are exclusive. `str_split` treats its delimiter as a complete string and rejects an empty delimiter. Parsing consumes the entire input; leading whitespace, trailing characters, overflow, and non-finite float results are runtime errors. `float_to_int` truncates toward zero and rejects non-finite or out-of-range values. Integer `abs` rejects the minimum signed integer because its positive value is not representable. Array helpers are functional: they return a new array and leave the input array unchanged. `array_pop` rejects an empty array. `str_char_at(s, i)` returns the one-character string at byte index `i` (identical to `s[i]`) and rejects out-of-bounds indices. `read_line()` reads one line from standard input without its trailing newline (a trailing `\r` is also stripped) and returns `""` at end of input. `get_args()` returns the program arguments given after the script path (`elba program.elba a b` yields `["a", "b"]`); the script path itself is excluded. `exit(code)` terminates the program with the given status code. `assert(condition, message)` does nothing when the condition holds and otherwise reports the message and terminates with a failure status.
 
 ---
 
 ## Notes & Constraints
 
 - **Mutability:** `const` bindings are immutable. `let` bindings are mutable and may be reassigned with `=`.
+- **Bitwise operators:** `&`, `|`, `^`, `<<`, `>>`, and prefix `~` operate on `int` operands only and reject other types at compile time. Shift amounts must be between 0 and 63 at runtime; `>>` is an arithmetic (sign-extending) shift and `<<` discards overflowed high bits. In type position `|` still separates union members; in expression position it is bitwise OR.
+- **Compound assignment:** `x op= e` is shorthand for `x = x op e` for `op` in `+ - * / % ** << >> & | ^`, and works for variables, struct fields, and array elements. The target expression is duplicated by the desugaring, so a side-effecting target subexpression (such as an index computed by a function call) is evaluated twice.
+- **String indexing:** `s[i]` returns a one-character `str` (byte-indexed, bounds-checked like array indexing). Strings are immutable, so `s[i] = c` is not allowed; use `str_concat`/`str_substring` to build new strings.
 - **Semicolons:** Required after most statements, but optional after block-valued expressions (`if`, `while`, `for`, `match`, `{ … }`).
 - **Struct initialisation:** Fields are separated by `;` (not `,`), e.g. `Point { x: 1; y: 2 }`.
 - **Generic type args in expressions:** `<…>` is parsed as type arguments only when immediately followed by `{` (struct init) or `(` (function call); otherwise `<` is treated as a comparison operator.

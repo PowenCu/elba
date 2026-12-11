@@ -123,6 +123,14 @@ pub const Opcode = enum {
     or_op,
     not_op,
 
+    // Bitwise (int operands only; shift counts are checked at runtime)
+    bit_and,
+    bit_or,
+    bit_xor,
+    shl,
+    shr,
+    bit_not,
+
     // Control Flow
     jump, // Unconditional jump
     jump_if_false, // Conditional jump
@@ -140,6 +148,9 @@ pub const Opcode = enum {
     array_get, // Get array element
     array_set, // Set array element
     array_len, // Get array length
+
+    // String operations
+    string_get, // Get one-character string at byte index (bounds-checked)
 
     // Struct operations
     struct_new, // Create new struct

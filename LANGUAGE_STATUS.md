@@ -5,12 +5,14 @@ This file separates working language behavior from syntax or IR operations that 
 ## Verified across every backend
 
 - Checked integer arithmetic, exact integer power, mixed numeric coercion, float arithmetic, comparisons, boolean operators, and precedence for typed scalar expressions
+- Bitwise operators (`&`, `|`, `^`, `<<`, `>>`, `~`) on `int` operands with runtime-checked shift amounts (0–63), and compound assignment (`+=`, `-=`, `*=`, `/=`, `%=`, `**=`, `<<=`, `>>=`, `&=`, `|=`, `^=`) for variables, struct fields, and array elements via parser desugaring
+- I/O and process builtins: `read_line()` (stdin line without newline, `""` at EOF), `get_args()` (program arguments after the script path), `exit(code)`, and `assert(condition, message)`
 - `const` and `let`, assignment, lexical block scope, and recursive calls
 - `if`/`else`, `while`, array `for`, ascending/descending integer-range `for`, and nearest-loop `break`/`continue`
 - Functions, early returns, recursion, inferred named-function aliases with indirect call syntax, and generic functions with concrete call-site scalar/array return representations plus direct generic tagged optional/union payloads
 - Arrays, recursively context-typed empty literals in expected-type and unambiguous tagged-payload positions, exact `is []T` identity, checked indexing, mutable element assignment, length-based iteration, functional push/pop/slice helpers, typed scalar element loads, and recursive structural equality
 - Struct construction, field access, mutable field assignment, methods, generic structs, concrete scalar field/method representations (including `Box<float>`-style instances), and recursive structural equality
-- String literals, supported escapes, value equality, concatenation, substring bounds, split/trim/search, scalar printing, parsing, formatting, and numeric conversions
+- String literals, supported escapes, value equality, concatenation, substring bounds, split/trim/search, byte-indexed `s[i]` and `str_char_at(s, i)` one-character access with bounds checks, scalar printing, parsing, formatting, and numeric conversions
 - Numeric `abs`/`min`/`max`, square root, floor, and ceiling
 - Match subjects including computed expressions and calls; signed integer/float, string, boolean, and null literals; integer ranges; wildcard and variable-binding arms; `is Type` runtime type patterns with optional payload binding; and exhaustive boolean/full-`i64`, union-member, and optional-payload coverage
 - Primitive `is` / `is not` checks plus concrete struct and generic-instance checks for tagged union payloads

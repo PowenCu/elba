@@ -7,6 +7,7 @@ const Value = @import("frontend/ast.zig").Value;
 const Stmt = @import("frontend/ast.zig").Stmt;
 // Backend
 const interpreter = @import("backend/interpreter.zig");
+const program_args = @import("backend/program_args.zig");
 const ir = @import("backend/ir.zig");
 const ir_gen = @import("backend/ir_gen.zig");
 const ir_optimizer = @import("backend/ir_optimizer.zig");
@@ -156,6 +157,10 @@ pub fn main(init: std.process.Init) !void {
     // Parse command line arguments
     var options = try cli.parseArgs(allocator, args);
     defer options.deinit();
+
+    // Expose program arguments and I/O to the get_args()/read_line() builtins.
+    program_args.args = options.program_args;
+    program_args.io = init.io;
 
     switch (options.command) {
         .help => {
@@ -328,6 +333,16 @@ fn runFile(
                     },
                     error.NegativeExponent => {
                         std.debug.print("Error: Integer exponent cannot be negative\n", .{});
+                        return err;
+                    },
+                    error.InvalidShiftAmount => {
+                        std.debug.print("Error: Invalid shift amount\n", .{});
+                        return err;
+                    },
+                    error.ExitProgram => {
+                        std.process.exit(@as(u8, @truncate(@as(u32, @bitCast(program_args.exit_code)))));
+                    },
+                    error.AssertionFailed => {
                         return err;
                     },
                     else => return err,
@@ -535,6 +550,8 @@ fn compileFile(
                 error.IntegerOverflow => std.debug.print("Error: Integer overflow\n", .{}),
                 error.DivisionByZero => std.debug.print("Error: Division by zero\n", .{}),
                 error.NegativeExponent => std.debug.print("Error: Integer exponent cannot be negative\n", .{}),
+                error.InvalidShiftAmount => std.debug.print("Error: Invalid shift amount\n", .{}),
+                error.ExitProgram => std.process.exit(@as(u8, @truncate(@as(u32, @bitCast(program_args.exit_code))))),
                 else => {},
             }
             return err;

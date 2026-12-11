@@ -376,7 +376,8 @@ fn isConstantLoad(inst: Instruction) bool {
 
 /// Check if operation can be folded at compile time
 fn isFoldableOp(op: Opcode) bool {
-    return op == .add or op == .sub or op == .mul or op == .div or op == .mod;
+    return op == .add or op == .sub or op == .mul or op == .div or op == .mod or
+        op == .bit_and or op == .bit_or or op == .bit_xor or op == .shl or op == .shr;
 }
 
 /// Try to fold a constant operation
@@ -396,6 +397,11 @@ fn tryFoldOperation(inst1: Instruction, inst2: Instruction, inst3: Instruction) 
         .mul => checked_int.mul(a, b) catch return null,
         .div => checked_int.div(a, b) catch return null,
         .mod => checked_int.mod(a, b) catch return null,
+        .bit_and => a & b,
+        .bit_or => a | b,
+        .bit_xor => a ^ b,
+        .shl => checked_int.shl(a, b) catch return null,
+        .shr => checked_int.shr(a, b) catch return null,
         else => return null,
     };
 

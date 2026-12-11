@@ -1,0 +1,3 @@
+// String indexing is bounds-checked.
+const s: str = "hi";
+println(s[5]);

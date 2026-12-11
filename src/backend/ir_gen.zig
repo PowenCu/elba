@@ -790,18 +790,21 @@ pub const IrGenerator = struct {
     }
 
     fn builtinReturnType(self: *IrGenerator, name: []const u8, arguments: []*Expr) ?ir.ValueType {
-        if (std.mem.eql(u8, name, "print") or std.mem.eql(u8, name, "println")) return .void;
+        if (std.mem.eql(u8, name, "print") or std.mem.eql(u8, name, "println") or
+            std.mem.eql(u8, name, "exit") or std.mem.eql(u8, name, "assert")) return .void;
         if (std.mem.eql(u8, name, "str_len") or std.mem.eql(u8, name, "str_to_int") or
             std.mem.eql(u8, name, "float_to_int") or std.mem.eql(u8, name, "array_len")) return .int;
         if (std.mem.eql(u8, name, "str_concat") or std.mem.eql(u8, name, "str_substring") or
             std.mem.eql(u8, name, "str_trim") or std.mem.eql(u8, name, "int_to_str") or
-            std.mem.eql(u8, name, "float_to_str") or std.mem.eql(u8, name, "bool_to_str")) return .string;
+            std.mem.eql(u8, name, "float_to_str") or std.mem.eql(u8, name, "bool_to_str") or
+            std.mem.eql(u8, name, "read_line") or std.mem.eql(u8, name, "str_char_at")) return .string;
         if (std.mem.eql(u8, name, "str_contains")) return .bool;
         if (std.mem.eql(u8, name, "str_to_float") or std.mem.eql(u8, name, "int_to_float") or
             std.mem.eql(u8, name, "sqrt") or std.mem.eql(u8, name, "floor") or
             std.mem.eql(u8, name, "ceil")) return .float;
         if (std.mem.eql(u8, name, "str_split") or std.mem.eql(u8, name, "array_push") or
-            std.mem.eql(u8, name, "array_pop") or std.mem.eql(u8, name, "array_slice")) return .array;
+            std.mem.eql(u8, name, "array_pop") or std.mem.eql(u8, name, "array_slice") or
+            std.mem.eql(u8, name, "get_args")) return .array;
         if ((std.mem.eql(u8, name, "abs") or std.mem.eql(u8, name, "min") or
             std.mem.eql(u8, name, "max")) and arguments.len > 0) return self.exprValueType(arguments[0]);
         return null;
@@ -828,6 +831,7 @@ pub const IrGenerator = struct {
                 .logical_and,
                 .logical_or,
                 => .bool,
+                .bit_and, .bit_or, .bit_xor, .shift_left, .shift_right => .int,
                 .add, .sub, .mul, .div, .mod, .pow => blk: {
                     const left = self.exprValueType(binary.left);
                     const right = self.exprValueType(binary.right);
@@ -879,7 +883,10 @@ pub const IrGenerator = struct {
                 break :blk if (value_type == .void) null else value_type;
             },
             .array_literal => .array,
-            .array_access => |access| self.arrayElementValueType(access.array),
+            .array_access => |access| if (self.exprDeclaredType(access.array)) |typ| blk: {
+                const resolved = self.resolveAlias(typ);
+                break :blk if (resolved == .string) .string else self.arrayElementValueType(access.array);
+            } else self.arrayElementValueType(access.array),
             .is_check => .bool,
         };
     }
@@ -975,9 +982,13 @@ pub const IrGenerator = struct {
                 resolvedTopLevelType(context.typ, context.params, context.args)
             else
                 null,
-            .array_access => |access| self.arrayElementDeclaredType(access.array),
+            .array_access => |access| if (self.exprDeclaredType(access.array)) |typ| blk: {
+                const resolved = self.resolveAlias(typ);
+                break :blk if (resolved == .string) Type.string else self.arrayElementDeclaredType(access.array);
+            } else self.arrayElementDeclaredType(access.array),
             .binary => |binary| switch (binary.op) {
                 .equal, .not_equal, .less, .less_equal, .greater, .greater_equal, .logical_and, .logical_or => .bool,
+                .bit_and, .bit_or, .bit_xor, .shift_left, .shift_right => .int,
                 .add, .sub, .mul, .div, .mod, .pow => if (self.exprValueType(expr) == .float) .float else .int,
             },
             .unary => |unary| if (unary.op == .logical_not) .bool else self.exprDeclaredType(unary.operand),
@@ -1867,6 +1878,11 @@ pub const IrGenerator = struct {
                     .div => .div,
                     .mod => .mod,
                     .pow => .pow,
+                    .bit_and => .bit_and,
+                    .bit_or => .bit_or,
+                    .bit_xor => .bit_xor,
+                    .shift_left => .shl,
+                    .shift_right => .shr,
                     .equal => .eq,
                     .not_equal => .neq,
                     .less => .lt,
@@ -1885,6 +1901,7 @@ pub const IrGenerator = struct {
                 const op: ir.Opcode = switch (unop.op) {
                     .negate => .neg,
                     .logical_not => .not_op,
+                    .bit_not => .bit_not,
                 };
                 try self.builder.emit(op, 0, 0, operand_type);
             },
@@ -1962,6 +1979,14 @@ pub const IrGenerator = struct {
                 try self.builder.emitWithString(.load_var, result_name, 0, 0);
             },
             .fn_call => |call| {
+                // str_char_at(s, i) lowers to the same string_get opcode as s[i].
+                if (std.mem.eql(u8, call.name, "str_char_at") and call.arguments.len == 2) {
+                    try self.genExpr(call.arguments[0]);
+                    try self.genExpr(call.arguments[1]);
+                    try self.builder.emit(.string_get, 0, 0, 0);
+                    return;
+                }
+
                 if ((std.mem.eql(u8, call.name, "print") or std.mem.eql(u8, call.name, "println")) and
                     call.arguments.len == 1)
                 {
@@ -2303,7 +2328,14 @@ pub const IrGenerator = struct {
                 // Generate array and index
                 try self.genExpr(access.array);
                 try self.genExpr(access.index);
-                try self.builder.emit(.array_get, 0, 0, 0);
+                // String indexing uses a dedicated opcode so native backends
+                // do not confuse the string pointer with an array header.
+                const base_type = if (self.exprDeclaredType(access.array)) |typ| self.resolveAlias(typ) else null;
+                if (base_type != null and base_type.? == .string) {
+                    try self.builder.emit(.string_get, 0, 0, 0);
+                } else {
+                    try self.builder.emit(.array_get, 0, 0, 0);
+                }
             },
             .is_check => |check| {
                 const check_type = check.resolved_type.* orelse check.check_type;

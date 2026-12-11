@@ -1,0 +1,4 @@
+// Compound assignment to a const is rejected like plain assignment.
+const x: int = 1;
+x += 2;
+println(int_to_str(x));

@@ -43,8 +43,9 @@ Elba is a statically-typed programming language designed for clarity, performanc
 - ✅ Closures with lexical capture and named-function aliases
 - ✅ Type aliases for better code documentation
 - ✅ Functions, recursion, and generic calls
-- ✅ Checked 64-bit integer arithmetic and exact integer exponentiation
+- ✅ Checked 64-bit integer arithmetic, exact integer exponentiation, bitwise/shift operators, and compound assignment
 - ✅ Arrays with indexing, mutation, iteration, and functional helpers
+- ✅ String indexing and I/O builtins (`read_line`, `get_args`, `exit`, `assert`)
 - ✅ Structs with methods and typed scalar fields across native backends
 - ✅ Module system with imports and exports
 

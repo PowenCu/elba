@@ -1,0 +1,62 @@
+// Compound assignment operators desugar to x = x op e
+
+let x: int = 10;
+x += 5;
+println(int_to_str(x));
+x -= 3;
+println(int_to_str(x));
+x *= 2;
+println(int_to_str(x));
+x /= 4;
+println(int_to_str(x));
+x %= 4;
+println(int_to_str(x));
+x **= 3;
+println(int_to_str(x));
+x <<= 2;
+println(int_to_str(x));
+x >>= 1;
+println(int_to_str(x));
+x &= 12;
+println(int_to_str(x));
+x |= 3;
+println(int_to_str(x));
+x ^= 5;
+println(int_to_str(x));
+
+// Floats and strings
+let f: float = 1.5;
+f += 2.25;
+f *= 2.0;
+println(float_to_str(f));
+
+let s: str = "ab";
+s += "cd";
+println(s);
+
+// Array elements
+let arr: []int = [1, 2, 3];
+arr[0] += 10;
+arr[1] *= 5;
+arr[2] <<= 3;
+println(int_to_str(arr[0]));
+println(int_to_str(arr[1]));
+println(int_to_str(arr[2]));
+
+// Struct fields
+struct Counter {
+    n: int;
+    label: str;
+}
+let c: Counter = Counter { n: 1; label: "hits" };
+c.n += 41;
+c.label += "!";
+println(int_to_str(c.n));
+println(c.label);
+
+// Compound assignment inside loops
+let total: int = 0;
+for (i in 1..=5) {
+    total += i;
+}
+println(int_to_str(total));

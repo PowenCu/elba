@@ -1,0 +1,2 @@
+// Bitwise operators require int operands.
+println(int_to_str(1.5 & 2));

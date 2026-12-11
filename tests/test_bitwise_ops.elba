@@ -1,0 +1,36 @@
+// Bitwise and shift operators (int operands only)
+
+println(int_to_str(5 & 3));
+println(int_to_str(5 | 3));
+println(int_to_str(5 ^ 3));
+println(int_to_str(~0));
+println(int_to_str(~5));
+println(int_to_str(1 << 4));
+println(int_to_str(256 >> 4));
+println(int_to_str(-16 >> 2));
+println(int_to_str(-1 >> 1));
+
+// Precedence: shifts bind tighter than comparisons, looser than addition;
+// & binds tighter than ^, which binds tighter than |; equality is loosest.
+println(int_to_str(1 << 2 + 1));
+println(int_to_str(1 + 2 << 1));
+println(bool_to_str((5 & 3) == 1));
+println(bool_to_str((5 | 2) == 7));
+println(int_to_str(1 | 2 ^ 3 & 1));
+println(int_to_str(8 >> 1 + 1));
+
+// Flags-style usage
+const read_flag: int = 1;
+const write_flag: int = 2;
+const exec_flag: int = 4;
+let permissions: int = read_flag | write_flag;
+permissions = permissions | exec_flag;
+println(int_to_str(permissions));
+println(bool_to_str((permissions & exec_flag) != 0));
+println(bool_to_str((permissions & 8) != 0));
+permissions = permissions & ~write_flag;
+println(int_to_str(permissions));
+
+// Shift counts at the boundary
+println(int_to_str(1 << 62));
+println(int_to_str(-8 >> 63));

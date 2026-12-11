@@ -49,6 +49,10 @@ pub const CCodeGen = struct {
         ceil,
         min,
         max,
+        read_line,
+        get_args,
+        exit,
+        assert,
 
         pub fn fromName(name: []const u8) ?BuiltinFunction {
             const map = std.StaticStringMap(BuiltinFunction).initComptime(.{
@@ -77,13 +81,17 @@ pub const CCodeGen = struct {
                 .{ "ceil", .ceil },
                 .{ "min", .min },
                 .{ "max", .max },
+                .{ "read_line", .read_line },
+                .{ "get_args", .get_args },
+                .{ "exit", .exit },
+                .{ "assert", .assert },
             });
             return map.get(name);
         }
 
         pub fn usesStrings(self: BuiltinFunction) bool {
             return switch (self) {
-                .println, .print, .str_len, .str_concat, .str_substring, .str_split, .str_trim, .str_contains, .str_to_int, .str_to_float, .int_to_str, .float_to_str, .bool_to_str => true,
+                .println, .print, .str_len, .str_concat, .str_substring, .str_split, .str_trim, .str_contains, .str_to_int, .str_to_float, .int_to_str, .float_to_str, .bool_to_str, .read_line, .get_args, .assert => true,
                 else => false,
             };
         }
@@ -107,7 +115,7 @@ pub const CCodeGen = struct {
 
         pub fn usesArrays(self: BuiltinFunction) bool {
             return switch (self) {
-                .array_len, .array_push, .array_pop, .array_slice, .str_split => true,
+                .array_len, .array_push, .array_pop, .array_slice, .str_split, .get_args => true,
                 else => false,
             };
         }
@@ -205,6 +213,10 @@ pub const CCodeGen = struct {
                         self.uses_floats = true;
                     },
                     .array_new, .array_get, .array_set => self.uses_arrays = true,
+                    .string_get => {
+                        self.uses_strings = true;
+                        try self.used_builtins.put("str_char_at", true);
+                    },
                     .struct_new, .field_get, .field_set => self.uses_structs = true,
                     .optional_wrap, .optional_unwrap, .optional_is_null, .result_ok, .result_err, .result_is_err, .result_unwrap_ok, .result_unwrap_err, .future_wrap, .future_unwrap => self.uses_tagged_values = true,
                     .type_check => {
@@ -596,6 +608,39 @@ pub const CCodeGen = struct {
         try self.writeLine("    return result;");
         try self.writeLine("}");
         try self.writeLine("");
+        try self.writeLine("static ElbaInt elba_checked_shl(ElbaInt value, ElbaInt amount) {");
+        try self.writeLine("    if (amount < 0 || amount > 63) elba_arithmetic_error(\"Invalid shift amount!\");");
+        try self.writeLine("    return (ElbaInt)((uint64_t)value << (unsigned)amount);");
+        try self.writeLine("}");
+        try self.writeLine("");
+        try self.writeLine("static ElbaInt elba_checked_shr(ElbaInt value, ElbaInt amount) {");
+        try self.writeLine("    if (amount < 0 || amount > 63) elba_arithmetic_error(\"Invalid shift amount!\");");
+        try self.writeLine("    return value >> (unsigned)amount;");
+        try self.writeLine("}");
+        try self.writeLine("");
+        try self.writeLine("// Program arguments (argv[0] is the program name and is excluded)");
+        try self.writeLine("static int elba_argc = 0;");
+        try self.writeLine("static char** elba_argv = NULL;");
+        try self.writeLine("");
+        try self.writeLine("static ElbaString elba_read_line(void) {");
+        try self.writeLine("    size_t capacity = 64;");
+        try self.writeLine("    size_t length = 0;");
+        try self.writeLine("    char* line = (char*)elba_malloc(capacity);");
+        try self.writeLine("    int ch;");
+        try self.writeLine("    while ((ch = getchar()) != EOF && ch != '\\n') {");
+        try self.writeLine("        if (length + 1 >= capacity) {");
+        try self.writeLine("            capacity *= 2;");
+        try self.writeLine("            char* grown = (char*)realloc(line, capacity);");
+        try self.writeLine("            if (!grown) { fprintf(stderr, \"Memory allocation failed!\\n\"); elba_cleanup(); exit(1); }");
+        try self.writeLine("            line = grown;");
+        try self.writeLine("        }");
+        try self.writeLine("        line[length++] = (char)ch;");
+        try self.writeLine("    }");
+        try self.writeLine("    if (length > 0 && line[length - 1] == '\\r') length--;");
+        try self.writeLine("    line[length] = '\\0';");
+        try self.writeLine("    return line;");
+        try self.writeLine("}");
+        try self.writeLine("");
 
         // Generate I/O functions only if used
         if (self.used_builtins.contains("print") or self.used_builtins.contains("println")) {
@@ -724,6 +769,21 @@ pub const CCodeGen = struct {
                 try self.writeLine("");
             }
 
+            if (self.used_builtins.contains("str_char_at")) {
+                try self.writeLine("static ElbaString elba_str_char_at(ElbaString str, ElbaInt index) {");
+                try self.writeLine("    if (index < 0 || index >= (ElbaInt)strlen(str)) {");
+                try self.writeLine("        fprintf(stderr, \"String index out of bounds!\\n\");");
+                try self.writeLine("        elba_cleanup();");
+                try self.writeLine("        exit(1);");
+                try self.writeLine("    }");
+                try self.writeLine("    char* result = (char*)elba_malloc(2);");
+                try self.writeLine("    result[0] = str[index];");
+                try self.writeLine("    result[1] = '\\0';");
+                try self.writeLine("    return result;");
+                try self.writeLine("}");
+                try self.writeLine("");
+            }
+
             if (self.used_builtins.contains("str_contains")) {
                 try self.writeLine("static ElbaBool elba_str_contains(ElbaString str, ElbaString needle) {");
                 try self.writeLine("    return strstr(str, needle) != NULL;");
@@ -767,6 +827,19 @@ pub const CCodeGen = struct {
                 try self.writeLine("        result[index] = (ElbaInt)(intptr_t)part;");
                 try self.writeLine("        if (!match) break;");
                 try self.writeLine("        cursor = match + delimiter_len;");
+                try self.writeLine("    }");
+                try self.writeLine("    return result;");
+                try self.writeLine("}");
+                try self.writeLine("");
+            }
+
+            if (self.used_builtins.contains("get_args")) {
+                try self.writeLine("static ElbaInt* elba_get_args(void) {");
+                try self.writeLine("    ElbaInt count = elba_argc > 0 ? elba_argc - 1 : 0;");
+                try self.writeLine("    ElbaInt* result = (ElbaInt*)elba_malloc((count + 1) * sizeof(ElbaInt));");
+                try self.writeLine("    result[0] = count;");
+                try self.writeLine("    for (ElbaInt index = 0; index < count; index++) {");
+                try self.writeLine("        result[index + 1] = (ElbaInt)(intptr_t)elba_argv[index + 1];");
                 try self.writeLine("    }");
                 try self.writeLine("    return result;");
                 try self.writeLine("}");
@@ -1348,6 +1421,39 @@ pub const CCodeGen = struct {
                 try self.writeIndent();
                 try self.writeLine("}");
             },
+            .bit_and, .bit_or, .bit_xor, .shl, .shr => {
+                try self.writeLine("{");
+                self.indent_level += 1;
+                try self.writeIndent();
+                try self.writeLine("ElbaInt _b = elba_pop_int();");
+                try self.writeIndent();
+                try self.writeLine("ElbaInt _a = elba_pop_int();");
+                try self.writeIndent();
+                try self.write("elba_push_int(");
+                try self.write(switch (inst.op) {
+                    .bit_and => "_a & _b",
+                    .bit_or => "_a | _b",
+                    .bit_xor => "_a ^ _b",
+                    .shl => "elba_checked_shl(_a, _b)",
+                    .shr => "elba_checked_shr(_a, _b)",
+                    else => unreachable,
+                });
+                try self.writeLine(");");
+                self.indent_level -= 1;
+                try self.writeIndent();
+                try self.writeLine("}");
+            },
+            .bit_not => {
+                try self.writeLine("{");
+                self.indent_level += 1;
+                try self.writeIndent();
+                try self.writeLine("ElbaInt _a = elba_pop_int();");
+                try self.writeIndent();
+                try self.writeLine("elba_push_int(~_a);");
+                self.indent_level -= 1;
+                try self.writeIndent();
+                try self.writeLine("}");
+            },
             .jump => {
                 try self.write("goto L");
                 try self.writeInt(inst.operand1);
@@ -1406,6 +1512,36 @@ pub const CCodeGen = struct {
                         } else {
                             try self.writeLine("elba_print_string(elba_pop_string());");
                         }
+                        try self.writeLine("elba_push_int(0);  // void return");
+                    } else if (std.mem.eql(u8, func_name, "read_line")) {
+                        try self.writeLine("elba_push_string(elba_read_line());");
+                    } else if (std.mem.eql(u8, func_name, "get_args")) {
+                        try self.writeLine("elba_push_ptr((void*)elba_get_args());");
+                    } else if (std.mem.eql(u8, func_name, "exit")) {
+                        try self.writeLine("{");
+                        self.indent_level += 1;
+                        try self.writeIndent();
+                        try self.writeLine("ElbaInt code = elba_pop_int();");
+                        try self.writeIndent();
+                        try self.writeLine("elba_cleanup();");
+                        try self.writeIndent();
+                        try self.writeLine("exit((int)code);");
+                        self.indent_level -= 1;
+                        try self.writeIndent();
+                        try self.writeLine("}");
+                        try self.writeLine("elba_push_int(0);  // unreachable");
+                    } else if (std.mem.eql(u8, func_name, "assert")) {
+                        try self.writeLine("{");
+                        self.indent_level += 1;
+                        try self.writeIndent();
+                        try self.writeLine("ElbaString message = elba_pop_string();");
+                        try self.writeIndent();
+                        try self.writeLine("ElbaBool condition = elba_pop_bool();");
+                        try self.writeIndent();
+                        try self.writeLine("if (!condition) { fprintf(stderr, \"Assertion failed: %s\\n\", message); elba_cleanup(); exit(1); }");
+                        self.indent_level -= 1;
+                        try self.writeIndent();
+                        try self.writeLine("}");
                         try self.writeLine("elba_push_int(0);  // void return");
                     } else if (std.mem.eql(u8, func_name, "str_len")) {
                         try self.writeLine("elba_push_int(elba_str_len(elba_pop_string()));");
@@ -1707,6 +1843,19 @@ pub const CCodeGen = struct {
                 try self.writeLine("arr[0] = size;  // Store size in first element");
                 try self.writeIndent();
                 try self.writeLine("elba_push_ptr((void*)arr);");
+                self.indent_level -= 1;
+                try self.writeIndent();
+                try self.writeLine("}");
+            },
+            .string_get => {
+                try self.writeLine("{");
+                self.indent_level += 1;
+                try self.writeIndent();
+                try self.writeLine("ElbaInt index = elba_pop_int();");
+                try self.writeIndent();
+                try self.writeLine("ElbaString str = elba_pop_string();");
+                try self.writeIndent();
+                try self.writeLine("elba_push_string(elba_str_char_at(str, index));");
                 self.indent_level -= 1;
                 try self.writeIndent();
                 try self.writeLine("}");
@@ -2102,8 +2251,12 @@ pub const CCodeGen = struct {
 
     /// Generate main function
     fn generateMain(self: *CCodeGen, entry_point: []const u8) !void {
-        try self.writeLine("int main(void) {");
+        try self.writeLine("int main(int argc, char** argv) {");
         self.indent_level += 1;
+        try self.writeIndent();
+        try self.writeLine("elba_argc = argc;");
+        try self.writeIndent();
+        try self.writeLine("elba_argv = argv;");
         try self.writeIndent();
         try self.writeLine("atexit(elba_cleanup);");
         try self.writeIndent();

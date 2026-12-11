@@ -4,9 +4,10 @@ const Stmt = @import("../frontend/ast.zig").Stmt;
 const Value = @import("../frontend/ast.zig").Value;
 const Type = @import("../frontend/ast.zig").Type;
 const checked_int = @import("checked_int.zig");
+const program_args = @import("program_args.zig");
 
 // Builtin function signature
-pub const BuiltinFn = *const fn (allocator: std.mem.Allocator, args: []Value) error{ UndefinedVariable, OutOfMemory, EarlyReturn, BreakLoop, ContinueLoop, TypeError, IndexOutOfBounds, InvalidArguments }!Value;
+pub const BuiltinFn = *const fn (allocator: std.mem.Allocator, args: []Value) error{ UndefinedVariable, OutOfMemory, EarlyReturn, BreakLoop, ContinueLoop, TypeError, IndexOutOfBounds, InvalidArguments, ExitProgram, AssertionFailed }!Value;
 
 pub const FnValue = struct {
     parameters: []Stmt.Parameter,
@@ -248,7 +249,7 @@ pub const Environment = struct {
     }
 };
 
-pub fn evalStmt(stmt: *const Stmt, env: *Environment) error{ UndefinedVariable, OutOfMemory, EarlyReturn, BreakLoop, ContinueLoop, TypeError, IndexOutOfBounds, InvalidArguments, IntegerOverflow, DivisionByZero, NegativeExponent }!void {
+pub fn evalStmt(stmt: *const Stmt, env: *Environment) error{ UndefinedVariable, OutOfMemory, EarlyReturn, BreakLoop, ContinueLoop, TypeError, IndexOutOfBounds, InvalidArguments, IntegerOverflow, DivisionByZero, NegativeExponent, InvalidShiftAmount, ExitProgram, AssertionFailed }!void {
     switch (stmt.*) {
         .const_decl, .let_decl => |decl| {
             const value = try evalExpr(decl.value, env);
@@ -318,7 +319,7 @@ pub fn evalStmt(stmt: *const Stmt, env: *Environment) error{ UndefinedVariable, 
     }
 }
 
-pub fn evalExpr(expr: *const Expr, env: *Environment) error{ UndefinedVariable, OutOfMemory, EarlyReturn, BreakLoop, ContinueLoop, TypeError, IndexOutOfBounds, InvalidArguments, IntegerOverflow, DivisionByZero, NegativeExponent }!Value {
+pub fn evalExpr(expr: *const Expr, env: *Environment) error{ UndefinedVariable, OutOfMemory, EarlyReturn, BreakLoop, ContinueLoop, TypeError, IndexOutOfBounds, InvalidArguments, IntegerOverflow, DivisionByZero, NegativeExponent, InvalidShiftAmount, ExitProgram, AssertionFailed }!Value {
     switch (expr.*) {
         .int_literal => |val| return Value{ .int = val },
         .float_literal => |val| return Value{ .float = val },
@@ -348,6 +349,9 @@ pub fn evalExpr(expr: *const Expr, env: *Environment) error{ UndefinedVariable, 
                     } else {
                         return Value{ .float = -operand.float };
                     }
+                },
+                .bit_not => {
+                    return Value{ .int = ~operand.int };
                 },
             }
         },
@@ -492,6 +496,21 @@ pub fn evalExpr(expr: *const Expr, env: *Environment) error{ UndefinedVariable, 
                 },
                 .logical_or => {
                     return Value{ .bool = left.bool or right.bool };
+                },
+                .bit_and => {
+                    return Value{ .int = left.int & right.int };
+                },
+                .bit_or => {
+                    return Value{ .int = left.int | right.int };
+                },
+                .bit_xor => {
+                    return Value{ .int = left.int ^ right.int };
+                },
+                .shift_left => {
+                    return Value{ .int = try checked_int.shl(left.int, right.int) };
+                },
+                .shift_right => {
+                    return Value{ .int = try checked_int.shr(left.int, right.int) };
                 },
             }
         },
@@ -889,17 +908,27 @@ pub fn evalExpr(expr: *const Expr, env: *Environment) error{ UndefinedVariable, 
             const array_value = try evalExpr(access.array, env);
             const index_value = try evalExpr(access.index, env);
 
+            if (index_value != .int) {
+                std.debug.print("Runtime error: Array index must be an integer\n", .{});
+                return error.TypeError;
+            }
+            const index = index_value.int;
+
+            // String indexing yields a one-character string (byte-indexed).
+            if (array_value == .string) {
+                const str = array_value.string;
+                if (index < 0 or index >= str.len) {
+                    std.debug.print("Runtime error: String index {d} out of bounds (string length: {d})\n", .{ index, str.len });
+                    return error.IndexOutOfBounds;
+                }
+                return Value{ .string = str[@intCast(index)..][0..1] };
+            }
+
             if (array_value != .array) {
                 std.debug.print("Runtime error: Cannot index non-array value\n", .{});
                 return error.TypeError;
             }
 
-            if (index_value != .int) {
-                std.debug.print("Runtime error: Array index must be an integer\n", .{});
-                return error.TypeError;
-            }
-
-            const index = index_value.int;
             const array = array_value.array.elements;
 
             // Bounds checking
@@ -1441,6 +1470,52 @@ fn builtin_float_to_int(allocator: std.mem.Allocator, args: []Value) !Value {
     return Value{ .int = value };
 }
 
+// Read one line from stdin (without the trailing newline); "" at EOF.
+fn builtin_read_line(allocator: std.mem.Allocator, args: []Value) !Value {
+    _ = args;
+    const line = program_args.readLine(allocator) catch return error.InvalidArguments;
+    return Value{ .string = line };
+}
+
+// Arguments passed to the program after the script path.
+fn builtin_get_args(allocator: std.mem.Allocator, args: []Value) !Value {
+    _ = args;
+    const elements = try allocator.alloc(Value, program_args.args.len);
+    for (program_args.args, elements) |arg, *elem| {
+        elem.* = .{ .string = arg };
+    }
+    return Value{ .array = .{ .elements = elements, .element_type = .string } };
+}
+
+// Terminate the program with the given exit code.
+fn builtin_exit(_: std.mem.Allocator, args: []Value) !Value {
+    if (args.len != 1) return error.InvalidArguments;
+    if (args[0] != .int) return error.TypeError;
+    program_args.exit_code = @intCast(@as(i32, @truncate(args[0].int)));
+    return error.ExitProgram;
+}
+
+// One-character substring at a byte index (same as s[i]).
+fn builtin_str_char_at(_: std.mem.Allocator, args: []Value) !Value {
+    if (args.len != 2) return error.InvalidArguments;
+    if (args[0] != .string or args[1] != .int) return error.TypeError;
+    const str = args[0].string;
+    const index = args[1].int;
+    if (index < 0 or index >= str.len) return error.IndexOutOfBounds;
+    return Value{ .string = str[@intCast(index)..][0..1] };
+}
+
+// Fail with a message when the condition is false.
+fn builtin_assert(_: std.mem.Allocator, args: []Value) !Value {
+    if (args.len != 2) return error.InvalidArguments;
+    if (args[0] != .bool or args[1] != .string) return error.TypeError;
+    if (!args[0].bool) {
+        std.debug.print("Assertion failed: {s}\n", .{args[1].string});
+        return error.AssertionFailed;
+    }
+    return Value{ .unit = {} };
+}
+
 // Register all builtin functions
 pub fn registerBuiltins(env: *Environment) !void {
     try env.setBuiltin("print", builtin_print);
@@ -1468,4 +1543,9 @@ pub fn registerBuiltins(env: *Environment) !void {
     try env.setBuiltin("array_push", builtin_array_push);
     try env.setBuiltin("array_pop", builtin_array_pop);
     try env.setBuiltin("array_slice", builtin_array_slice);
+    try env.setBuiltin("read_line", builtin_read_line);
+    try env.setBuiltin("get_args", builtin_get_args);
+    try env.setBuiltin("exit", builtin_exit);
+    try env.setBuiltin("assert", builtin_assert);
+    try env.setBuiltin("str_char_at", builtin_str_char_at);
 }

@@ -11,6 +11,9 @@ pub const Parser = struct {
     allocator: std.mem.Allocator,
     lexer: *Lexer,
     current: Token,
+    // One-token pushback used to split `>>`/`>>=` into `>` plus a remainder
+    // when closing nested generic type argument lists (e.g. Box<Box<int>>).
+    pending_token: ?Token = null,
     source: []const u8,
     error_reporter: *const ErrorReporter,
 
@@ -27,7 +30,32 @@ pub const Parser = struct {
     }
 
     fn advance(self: *Parser) void {
+        if (self.pending_token) |pending| {
+            self.pending_token = null;
+            self.current = pending;
+            return;
+        }
         self.current = self.lexer.next();
+    }
+
+    /// If the current token is `>>` or `>>=`, reinterpret it as a single `>`
+    /// and push the remainder back for the next advance. This lets nested
+    /// generic closers like `Box<Box<int>>` parse even though the lexer
+    /// produces one shift token.
+    fn splitShiftToken(self: *Parser) void {
+        switch (self.current.tag) {
+            .greater_greater => {
+                const loc = self.current.loc;
+                self.current = .{ .tag = .greater, .loc = .{ .start = loc.start, .end = loc.start + 1 } };
+                self.pending_token = .{ .tag = .greater, .loc = .{ .start = loc.start + 1, .end = loc.end } };
+            },
+            .greater_greater_equal => {
+                const loc = self.current.loc;
+                self.current = .{ .tag = .greater, .loc = .{ .start = loc.start, .end = loc.start + 1 } };
+                self.pending_token = .{ .tag = .greater_equal, .loc = .{ .start = loc.start + 1, .end = loc.end } };
+            },
+            else => {},
+        }
     }
 
     fn expect(self: *Parser, tag: Token.Tag) !void {
@@ -563,6 +591,7 @@ pub const Parser = struct {
 
         const saved_index = self.lexer.index;
         const saved_current = self.current;
+        const saved_pending = self.pending_token;
 
         self.advance(); // consume '<'
 
@@ -579,13 +608,17 @@ pub const Parser = struct {
             // Not a type argument, backtrack
             self.lexer.index = saved_index;
             self.current = saved_current;
+            self.pending_token = saved_pending;
             return try type_args.toOwnedSlice(self.allocator);
         }
 
         // Parse the type argument list
-        while (self.current.tag != .greater) {
+        while (true) {
+            self.splitShiftToken();
+            if (self.current.tag == .greater) break;
             const type_arg = try self.parseTypeAnnotation();
             try type_args.append(self.allocator, type_arg);
+            self.splitShiftToken();
 
             if (self.current.tag == .comma) {
                 self.advance();
@@ -594,6 +627,7 @@ pub const Parser = struct {
                 if (!in_type_context) {
                     self.lexer.index = saved_index;
                     self.current = saved_current;
+                    self.pending_token = saved_pending;
                     type_args.deinit(self.allocator);
                     var empty = try std.ArrayList(Type).initCapacity(self.allocator, 0);
                     return try empty.toOwnedSlice(self.allocator);
@@ -625,6 +659,7 @@ pub const Parser = struct {
                 // Pattern doesn't match struct init or function call, likely a comparison
                 self.lexer.index = saved_index;
                 self.current = saved_current;
+                self.pending_token = saved_pending;
                 type_args.deinit(self.allocator);
                 var empty = try std.ArrayList(Type).initCapacity(self.allocator, 0);
                 return try empty.toOwnedSlice(self.allocator);
@@ -948,10 +983,43 @@ pub const Parser = struct {
     fn parseAssignment(self: *Parser) error{ UnexpectedToken, OutOfMemory, InvalidCharacter, Overflow }!*Expr {
         const left = try self.parseCoalesce();
 
+        // Compound assignment (x += e) desugars to (x = x op e). The target
+        // expression is duplicated, so side-effecting subexpressions in the
+        // target (e.g. an index call) are evaluated twice.
+        const compound_op: ?Expr.BinaryOp = switch (self.current.tag) {
+            .plus_equal => .add,
+            .minus_equal => .sub,
+            .star_equal => .mul,
+            .slash_equal => .div,
+            .percent_equal => .mod,
+            .star_star_equal => .pow,
+            .less_less_equal => .shift_left,
+            .greater_greater_equal => .shift_right,
+            .ampersand_equal => .bit_and,
+            .pipe_equal => .bit_or,
+            .caret_equal => .bit_xor,
+            else => null,
+        };
+
         // Check if this is an assignment
-        if (self.current.tag == .equal) {
+        if (self.current.tag == .equal or compound_op != null) {
+            const is_compound = compound_op != null;
             self.advance();
-            const value = try self.parseAssignment(); // Right associative
+            const rhs = try self.parseAssignment(); // Right associative
+
+            const value: *Expr = if (is_compound) blk: {
+                const target_copy = try self.allocator.create(Expr);
+                target_copy.* = left.*;
+                const combined = try self.allocator.create(Expr);
+                combined.* = .{
+                    .binary = .{
+                        .left = target_copy,
+                        .op = compound_op.?,
+                        .right = rhs,
+                    },
+                };
+                break :blk combined;
+            } else rhs;
 
             const expr = try self.allocator.create(Expr);
             expr.* = switch (left.*) {
@@ -1055,7 +1123,7 @@ pub const Parser = struct {
 
     // Equality (==, !=)
     fn parseEquality(self: *Parser) error{ UnexpectedToken, OutOfMemory, InvalidCharacter, Overflow }!*Expr {
-        var left = try self.parseComparison();
+        var left = try self.parseBitOr();
 
         while (true) {
             const op: Expr.BinaryOp = switch (self.current.tag) {
@@ -1064,7 +1132,7 @@ pub const Parser = struct {
                 else => break,
             };
             self.advance();
-            const right = try self.parseComparison();
+            const right = try self.parseBitOr();
 
             const new_left = try self.allocator.create(Expr);
             new_left.* = left.*;
@@ -1082,9 +1150,83 @@ pub const Parser = struct {
         return left;
     }
 
+    // Bitwise OR (|) — binds looser than XOR and AND, tighter than equality.
+    // The pipe token only reaches expression parsing here; union types use it
+    // exclusively in type position.
+    fn parseBitOr(self: *Parser) error{ UnexpectedToken, OutOfMemory, InvalidCharacter, Overflow }!*Expr {
+        var left = try self.parseBitXor();
+
+        while (self.current.tag == .pipe) {
+            self.advance();
+            const right = try self.parseBitXor();
+
+            const new_left = try self.allocator.create(Expr);
+            new_left.* = left.*;
+            const expr = try self.allocator.create(Expr);
+            expr.* = .{
+                .binary = .{
+                    .left = new_left,
+                    .op = .bit_or,
+                    .right = right,
+                },
+            };
+            left = expr;
+        }
+
+        return left;
+    }
+
+    // Bitwise XOR (^)
+    fn parseBitXor(self: *Parser) error{ UnexpectedToken, OutOfMemory, InvalidCharacter, Overflow }!*Expr {
+        var left = try self.parseBitAnd();
+
+        while (self.current.tag == .caret) {
+            self.advance();
+            const right = try self.parseBitAnd();
+
+            const new_left = try self.allocator.create(Expr);
+            new_left.* = left.*;
+            const expr = try self.allocator.create(Expr);
+            expr.* = .{
+                .binary = .{
+                    .left = new_left,
+                    .op = .bit_xor,
+                    .right = right,
+                },
+            };
+            left = expr;
+        }
+
+        return left;
+    }
+
+    // Bitwise AND (&)
+    fn parseBitAnd(self: *Parser) error{ UnexpectedToken, OutOfMemory, InvalidCharacter, Overflow }!*Expr {
+        var left = try self.parseComparison();
+
+        while (self.current.tag == .ampersand) {
+            self.advance();
+            const right = try self.parseComparison();
+
+            const new_left = try self.allocator.create(Expr);
+            new_left.* = left.*;
+            const expr = try self.allocator.create(Expr);
+            expr.* = .{
+                .binary = .{
+                    .left = new_left,
+                    .op = .bit_and,
+                    .right = right,
+                },
+            };
+            left = expr;
+        }
+
+        return left;
+    }
+
     // Comparison (<, <=, >, >=) and Type Checking (is, is not)
     fn parseComparison(self: *Parser) error{ UnexpectedToken, OutOfMemory, InvalidCharacter, Overflow }!*Expr {
-        var left = try self.parseAddSub();
+        var left = try self.parseShift();
 
         while (true) {
             // Check for "is" type checking
@@ -1128,6 +1270,35 @@ pub const Parser = struct {
                 .less_equal => .less_equal,
                 .greater => .greater,
                 .greater_equal => .greater_equal,
+                else => break,
+            };
+            self.advance();
+            const right = try self.parseShift();
+
+            const new_left = try self.allocator.create(Expr);
+            new_left.* = left.*;
+            const expr = try self.allocator.create(Expr);
+            expr.* = .{
+                .binary = .{
+                    .left = new_left,
+                    .op = op,
+                    .right = right,
+                },
+            };
+            left = expr;
+        }
+
+        return left;
+    }
+
+    // Shifts (<<, >>) — bind tighter than comparisons, looser than addition.
+    fn parseShift(self: *Parser) error{ UnexpectedToken, OutOfMemory, InvalidCharacter, Overflow }!*Expr {
+        var left = try self.parseAddSub();
+
+        while (true) {
+            const op: Expr.BinaryOp = switch (self.current.tag) {
+                .less_less => .shift_left,
+                .greater_greater => .shift_right,
                 else => break,
             };
             self.advance();
@@ -1261,6 +1432,19 @@ pub const Parser = struct {
             expr.* = .{
                 .unary = .{
                     .op = .negate,
+                    .operand = operand,
+                },
+            };
+            return expr;
+        }
+
+        if (self.current.tag == .tilde) {
+            self.advance();
+            const operand = try self.parseUnary();
+            const expr = try self.allocator.create(Expr);
+            expr.* = .{
+                .unary = .{
+                    .op = .bit_not,
                     .operand = operand,
                 },
             };

@@ -1534,6 +1534,14 @@ pub fn inferExpr(expr: *const Expr, env: *TypeEnvironment) error{ TypeError, Und
                     }
                     return operand_type;
                 },
+                .bit_not => {
+                    if (operand_type != .int) {
+                        var buf: [256]u8 = undefined;
+                        std.debug.print("Type error: Bitwise NOT requires int operand, got '{s}'\n", .{typeToString(operand_type, &buf)});
+                        return error.TypeError;
+                    }
+                    return .int;
+                },
             }
         },
         .optional_unwrap => |optional_expr| {
@@ -1756,6 +1764,20 @@ pub fn inferExpr(expr: *const Expr, env: *TypeEnvironment) error{ TypeError, Und
                         return error.TypeError;
                     }
                     return .bool;
+                },
+                .bit_and, .bit_or, .bit_xor, .shift_left, .shift_right => {
+                    // Bitwise operations require int types
+                    if (left_type != .int) {
+                        var buf: [256]u8 = undefined;
+                        std.debug.print("Type error: Bitwise operation requires int, got '{s}'\n", .{typeToString(left_type, &buf)});
+                        return error.TypeError;
+                    }
+                    if (right_type != .int) {
+                        var buf: [256]u8 = undefined;
+                        std.debug.print("Type error: Bitwise operation requires int, got '{s}'\n", .{typeToString(right_type, &buf)});
+                        return error.TypeError;
+                    }
+                    return .int;
                 },
             }
         },
@@ -2381,10 +2403,14 @@ pub fn inferExpr(expr: *const Expr, env: *TypeEnvironment) error{ TypeError, Und
                 return error.TypeError;
             }
 
-            // Check that we're indexing an array
+            // Check that we're indexing an array or a string. String
+            // indexing yields a one-character string (byte-indexed).
             switch (array_type) {
                 .array => |elem_type| {
                     return elem_type.*;
+                },
+                .string => {
+                    return .string;
                 },
                 else => {
                     var buf: [256]u8 = undefined;
@@ -2835,5 +2861,48 @@ pub fn registerBuiltins(env: *TypeEnvironment) !void {
         param_types[0] = .float;
         try env.allocated_slices.append(allocator, param_types);
         try env.setFn("float_to_int", .{ .param_types = param_types, .return_type = .int });
+    }
+
+    // read_line() -> str
+    {
+        const param_types = try allocator.alloc(Type, 0);
+        try env.allocated_slices.append(allocator, param_types);
+        try env.setFn("read_line", .{ .param_types = param_types, .return_type = .string });
+    }
+
+    // get_args() -> []str
+    {
+        const param_types = try allocator.alloc(Type, 0);
+        try env.allocated_slices.append(allocator, param_types);
+        const elem_type_ptr = try allocator.create(Type);
+        elem_type_ptr.* = .string;
+        try env.allocated_types.append(allocator, elem_type_ptr);
+        try env.setFn("get_args", .{ .param_types = param_types, .return_type = Type{ .array = elem_type_ptr } });
+    }
+
+    // exit(code: int) -> unit (never returns)
+    {
+        var param_types = try allocator.alloc(Type, 1);
+        param_types[0] = .int;
+        try env.allocated_slices.append(allocator, param_types);
+        try env.setFn("exit", .{ .param_types = param_types, .return_type = .unit });
+    }
+
+    // assert(condition: bool, message: str) -> unit
+    {
+        var param_types = try allocator.alloc(Type, 2);
+        param_types[0] = .bool;
+        param_types[1] = .string;
+        try env.allocated_slices.append(allocator, param_types);
+        try env.setFn("assert", .{ .param_types = param_types, .return_type = .unit });
+    }
+
+    // str_char_at(s: str, index: int) -> str
+    {
+        var param_types = try allocator.alloc(Type, 2);
+        param_types[0] = .string;
+        param_types[1] = .int;
+        try env.allocated_slices.append(allocator, param_types);
+        try env.setFn("str_char_at", .{ .param_types = param_types, .return_type = .string });
     }
 }

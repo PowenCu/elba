@@ -52,6 +52,17 @@ pub const Token = struct {
         rbracket,
         equal,
         equal_equal,
+        plus_equal,
+        minus_equal,
+        star_equal,
+        slash_equal,
+        percent_equal,
+        star_star_equal,
+        less_less_equal,
+        greater_greater_equal,
+        ampersand_equal,
+        pipe_equal,
+        caret_equal,
         bang,
         bang_equal,
         less,
@@ -59,6 +70,11 @@ pub const Token = struct {
         greater,
         greater_equal,
         ampersand_ampersand,
+        ampersand,
+        caret,
+        tilde,
+        less_less,
+        greater_greater,
         pipe,
         pipe_pipe,
         semicolon,
@@ -247,23 +263,53 @@ pub const Lexer = struct {
             // Operators and punctuation
             self.index += 1;
             return switch (c) {
-                '+' => .{ .tag = .plus, .loc = .{ .start = start, .end = self.index } },
+                '+' => blk: {
+                    if (self.index < self.source.len and self.source[self.index] == '=') {
+                        self.index += 1;
+                        break :blk .{ .tag = .plus_equal, .loc = .{ .start = start, .end = self.index } };
+                    }
+                    break :blk .{ .tag = .plus, .loc = .{ .start = start, .end = self.index } };
+                },
                 '-' => blk: {
                     if (self.index < self.source.len and self.source[self.index] == '>') {
                         self.index += 1;
                         break :blk .{ .tag = .arrow, .loc = .{ .start = start, .end = self.index } };
+                    }
+                    if (self.index < self.source.len and self.source[self.index] == '=') {
+                        self.index += 1;
+                        break :blk .{ .tag = .minus_equal, .loc = .{ .start = start, .end = self.index } };
                     }
                     break :blk .{ .tag = .minus, .loc = .{ .start = start, .end = self.index } };
                 },
                 '*' => blk: {
                     if (self.index < self.source.len and self.source[self.index] == '*') {
                         self.index += 1;
+                        if (self.index < self.source.len and self.source[self.index] == '=') {
+                            self.index += 1;
+                            break :blk .{ .tag = .star_star_equal, .loc = .{ .start = start, .end = self.index } };
+                        }
                         break :blk .{ .tag = .star_star, .loc = .{ .start = start, .end = self.index } };
+                    }
+                    if (self.index < self.source.len and self.source[self.index] == '=') {
+                        self.index += 1;
+                        break :blk .{ .tag = .star_equal, .loc = .{ .start = start, .end = self.index } };
                     }
                     break :blk .{ .tag = .star, .loc = .{ .start = start, .end = self.index } };
                 },
-                '/' => .{ .tag = .slash, .loc = .{ .start = start, .end = self.index } },
-                '%' => .{ .tag = .percent, .loc = .{ .start = start, .end = self.index } },
+                '/' => blk: {
+                    if (self.index < self.source.len and self.source[self.index] == '=') {
+                        self.index += 1;
+                        break :blk .{ .tag = .slash_equal, .loc = .{ .start = start, .end = self.index } };
+                    }
+                    break :blk .{ .tag = .slash, .loc = .{ .start = start, .end = self.index } };
+                },
+                '%' => blk: {
+                    if (self.index < self.source.len and self.source[self.index] == '=') {
+                        self.index += 1;
+                        break :blk .{ .tag = .percent_equal, .loc = .{ .start = start, .end = self.index } };
+                    }
+                    break :blk .{ .tag = .percent, .loc = .{ .start = start, .end = self.index } };
+                },
                 '(' => .{ .tag = .lparen, .loc = .{ .start = start, .end = self.index } },
                 ')' => .{ .tag = .rparen, .loc = .{ .start = start, .end = self.index } },
                 '{' => .{ .tag = .lbrace, .loc = .{ .start = start, .end = self.index } },
@@ -293,12 +339,28 @@ pub const Lexer = struct {
                         self.index += 1;
                         break :blk .{ .tag = .less_equal, .loc = .{ .start = start, .end = self.index } };
                     }
+                    if (self.index < self.source.len and self.source[self.index] == '<') {
+                        self.index += 1;
+                        if (self.index < self.source.len and self.source[self.index] == '=') {
+                            self.index += 1;
+                            break :blk .{ .tag = .less_less_equal, .loc = .{ .start = start, .end = self.index } };
+                        }
+                        break :blk .{ .tag = .less_less, .loc = .{ .start = start, .end = self.index } };
+                    }
                     break :blk .{ .tag = .less, .loc = .{ .start = start, .end = self.index } };
                 },
                 '>' => blk: {
                     if (self.index < self.source.len and self.source[self.index] == '=') {
                         self.index += 1;
                         break :blk .{ .tag = .greater_equal, .loc = .{ .start = start, .end = self.index } };
+                    }
+                    if (self.index < self.source.len and self.source[self.index] == '>') {
+                        self.index += 1;
+                        if (self.index < self.source.len and self.source[self.index] == '=') {
+                            self.index += 1;
+                            break :blk .{ .tag = .greater_greater_equal, .loc = .{ .start = start, .end = self.index } };
+                        }
+                        break :blk .{ .tag = .greater_greater, .loc = .{ .start = start, .end = self.index } };
                     }
                     break :blk .{ .tag = .greater, .loc = .{ .start = start, .end = self.index } };
                 },
@@ -307,12 +369,28 @@ pub const Lexer = struct {
                         self.index += 1;
                         break :blk .{ .tag = .ampersand_ampersand, .loc = .{ .start = start, .end = self.index } };
                     }
-                    break :blk .{ .tag = .invalid, .loc = .{ .start = start, .end = self.index } };
+                    if (self.index < self.source.len and self.source[self.index] == '=') {
+                        self.index += 1;
+                        break :blk .{ .tag = .ampersand_equal, .loc = .{ .start = start, .end = self.index } };
+                    }
+                    break :blk .{ .tag = .ampersand, .loc = .{ .start = start, .end = self.index } };
                 },
+                '^' => blk: {
+                    if (self.index < self.source.len and self.source[self.index] == '=') {
+                        self.index += 1;
+                        break :blk .{ .tag = .caret_equal, .loc = .{ .start = start, .end = self.index } };
+                    }
+                    break :blk .{ .tag = .caret, .loc = .{ .start = start, .end = self.index } };
+                },
+                '~' => .{ .tag = .tilde, .loc = .{ .start = start, .end = self.index } },
                 '|' => blk: {
                     if (self.index < self.source.len and self.source[self.index] == '|') {
                         self.index += 1;
                         break :blk .{ .tag = .pipe_pipe, .loc = .{ .start = start, .end = self.index } };
+                    }
+                    if (self.index < self.source.len and self.source[self.index] == '=') {
+                        self.index += 1;
+                        break :blk .{ .tag = .pipe_equal, .loc = .{ .start = start, .end = self.index } };
                     }
                     break :blk .{ .tag = .pipe, .loc = .{ .start = start, .end = self.index } };
                 },

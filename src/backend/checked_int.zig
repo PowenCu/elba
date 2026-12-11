@@ -4,6 +4,7 @@ pub const Error = error{
     IntegerOverflow,
     DivisionByZero,
     NegativeExponent,
+    InvalidShiftAmount,
 };
 
 pub fn add(left: i64, right: i64) Error!i64 {
@@ -34,6 +35,19 @@ pub fn neg(value: i64) Error!i64 {
     return sub(0, value);
 }
 
+pub fn shl(value: i64, amount: i64) Error!i64 {
+    if (amount < 0 or amount > 63) return error.InvalidShiftAmount;
+    const shift_amount: u6 = @intCast(amount);
+    // Left shift discards high bits; overflow is not an error (two's complement).
+    return @bitCast(@as(u64, @bitCast(value)) << shift_amount);
+}
+
+pub fn shr(value: i64, amount: i64) Error!i64 {
+    if (amount < 0 or amount > 63) return error.InvalidShiftAmount;
+    const shift_amount: u6 = @intCast(amount);
+    return value >> shift_amount;
+}
+
 pub fn pow(base_value: i64, exponent_value: i64) Error!i64 {
     if (exponent_value < 0) return error.NegativeExponent;
 
@@ -54,4 +68,8 @@ test "checked integer arithmetic" {
     try std.testing.expectError(error.IntegerOverflow, neg(std.math.minInt(i64)));
     try std.testing.expectError(error.DivisionByZero, div(1, 0));
     try std.testing.expectError(error.NegativeExponent, pow(2, -1));
+    try std.testing.expectEqual(@as(i64, 8), try shl(1, 3));
+    try std.testing.expectEqual(@as(i64, -4), try shr(-16, 2));
+    try std.testing.expectError(error.InvalidShiftAmount, shl(1, 64));
+    try std.testing.expectError(error.InvalidShiftAmount, shr(1, -1));
 }

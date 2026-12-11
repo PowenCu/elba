@@ -1,0 +1,5 @@
+// exit(code) terminates the program with the given status (see .exitcode).
+
+println("before exit");
+exit(7);
+println("after exit");

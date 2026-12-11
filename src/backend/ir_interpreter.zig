@@ -1,6 +1,7 @@
 const std = @import("std");
 const ir = @import("ir.zig");
 const checked_int = @import("checked_int.zig");
+const program_args = @import("program_args.zig");
 const Instruction = ir.Instruction;
 const Program = ir.Program;
 const Opcode = ir.Opcode;
@@ -105,6 +106,10 @@ pub const Interpreter = struct {
         array_push,
         array_pop,
         array_slice,
+        read_line,
+        get_args,
+        exit,
+        assert,
 
         fn fromName(name: []const u8) ?AdditionalBuiltin {
             const enum_info = @typeInfo(AdditionalBuiltin).@"enum";
@@ -482,6 +487,34 @@ pub const Interpreter = struct {
                 @memcpy(new_array, old_array[@intCast(start_value)..@intCast(end_value)]);
                 break :blk try self.trackArray(new_array);
             },
+            .read_line => blk: {
+                try expectArgumentCount(arguments, 0);
+                const line = program_args.readLine(self.allocator) catch return error.InvalidArguments;
+                break :blk try self.trackString(line);
+            },
+            .get_args => blk: {
+                try expectArgumentCount(arguments, 0);
+                const elements = try self.allocator.alloc(Value, program_args.args.len);
+                for (program_args.args, elements) |arg, *elem| {
+                    elem.* = .{ .string = arg };
+                }
+                break :blk try self.trackArray(elements);
+            },
+            .exit => {
+                try expectArgumentCount(arguments, 1);
+                if (arguments[0] != .int) return error.TypeError;
+                program_args.exit_code = @intCast(@as(i32, @truncate(arguments[0].int)));
+                return error.ExitProgram;
+            },
+            .assert => blk: {
+                try expectArgumentCount(arguments, 2);
+                if (arguments[0] != .bool or arguments[1] != .string) return error.TypeError;
+                if (!arguments[0].bool) {
+                    std.debug.print("Assertion failed: {s}\n", .{arguments[1].string});
+                    return error.AssertionFailed;
+                }
+                break :blk .{ .null_value = {} };
+            },
         };
 
         try self.stack.append(self.allocator, result);
@@ -663,6 +696,37 @@ pub const Interpreter = struct {
                     if (a != .bool or b != .bool) return error.TypeError;
                     const result = Value{ .bool = a.bool or b.bool };
                     try self.stack.append(self.allocator, result);
+                    if (self.verbose) std.debug.print("\n", .{});
+                },
+                .bit_and, .bit_or, .bit_xor, .shl, .shr => {
+                    const b = self.stack.pop() orelse return error.StackUnderflow;
+                    const a = self.stack.pop() orelse return error.StackUnderflow;
+                    if (a != .int or b != .int) return error.TypeError;
+                    const result: Value = switch (inst.op) {
+                        .bit_and => .{ .int = a.int & b.int },
+                        .bit_or => .{ .int = a.int | b.int },
+                        .bit_xor => .{ .int = a.int ^ b.int },
+                        .shl => .{ .int = try checked_int.shl(a.int, b.int) },
+                        .shr => .{ .int = try checked_int.shr(a.int, b.int) },
+                        else => unreachable,
+                    };
+                    try self.stack.append(self.allocator, result);
+                    if (self.verbose) std.debug.print("\n", .{});
+                },
+                .bit_not => {
+                    const a = self.stack.pop() orelse return error.StackUnderflow;
+                    if (a != .int) return error.TypeError;
+                    try self.stack.append(self.allocator, Value{ .int = ~a.int });
+                    if (self.verbose) std.debug.print("\n", .{});
+                },
+                .string_get => {
+                    const index_value = self.stack.pop() orelse return error.StackUnderflow;
+                    const string_value = self.stack.pop() orelse return error.StackUnderflow;
+                    if (string_value != .string or index_value != .int) return error.TypeError;
+                    const str = string_value.string;
+                    const index = index_value.int;
+                    if (index < 0 or index >= str.len) return error.IndexOutOfBounds;
+                    try self.stack.append(self.allocator, Value{ .string = str[@intCast(index)..][0..1] });
                     if (self.verbose) std.debug.print("\n", .{});
                 },
                 .jump => {

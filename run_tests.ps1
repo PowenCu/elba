@@ -25,12 +25,14 @@ if (!(Test-Path $elbaExe)) {
 }
 
 function Invoke-Captured {
-    param([String]$Command, [String[]]$Arguments)
+    param([String]$Command, [String[]]$Arguments, [String]$StdinText = "")
 
     $previousErrorAction = $ErrorActionPreference
     $ErrorActionPreference = "Continue"
     try {
-        $output = @(& $Command @Arguments 2>&1 | ForEach-Object {
+        # Always pipe stdin (empty by default) so read_line() sees EOF
+        # instead of inheriting an interactive terminal.
+        $output = @($StdinText | & $Command @Arguments 2>&1 | ForEach-Object {
             if ($_ -is [Management.Automation.ErrorRecord]) {
                 $_.Exception.Message
             } else {
@@ -44,6 +46,38 @@ function Invoke-Captured {
     [pscustomobject]@{
         ExitCode = $exitCode
         Output = $output
+    }
+}
+
+# Optional per-test inputs next to a .elba file:
+#   <name>.stdin    - text piped to the program's stdin
+#   <name>.args     - whitespace-separated program arguments
+#   <name>.exitcode - expected exit code (default 0)
+function Get-ProgramInput {
+    param([String]$BasePath)
+
+    $stdinText = ""
+    $stdinFile = "$BasePath.stdin"
+    if (Test-Path -LiteralPath $stdinFile) {
+        $stdinText = Get-Content -LiteralPath $stdinFile -Raw
+    }
+
+    $progArgs = @()
+    $argsFile = "$BasePath.args"
+    if (Test-Path -LiteralPath $argsFile) {
+        $progArgs = @((Get-Content -LiteralPath $argsFile -Raw) -split '\s+' | Where-Object { $_ -ne "" })
+    }
+
+    $expectedExit = 0
+    $exitFile = "$BasePath.exitcode"
+    if (Test-Path -LiteralPath $exitFile) {
+        $expectedExit = [int](Get-Content -LiteralPath $exitFile -Raw).Trim()
+    }
+
+    return @{
+        StdinText = $stdinText
+        Args = $progArgs
+        ExitCode = $expectedExit
     }
 }
 
@@ -77,14 +111,17 @@ foreach ($testFile in $testFiles) {
     Write-Host -NoNewline "Running $testName ... "
     
     try {
-        $ast = Invoke-Captured $elbaExe @("--no-bindings", $testFile.FullName)
-        $ir = if ($ast.ExitCode -eq 0) {
-            Invoke-Captured $elbaExe @("--compile", "--run-ir", "--no-bindings", $testFile.FullName)
+        $input = Get-ProgramInput (Join-Path $testFile.DirectoryName $testFile.BaseName)
+        $astArgs = @("--no-bindings", $testFile.FullName) + $input.Args
+        $irArgs = @("--compile", "--run-ir", "--no-bindings", $testFile.FullName) + $input.Args
+        $ast = Invoke-Captured $elbaExe $astArgs -StdinText $input.StdinText
+        $ir = if ($ast.ExitCode -eq $input.ExitCode) {
+            Invoke-Captured $elbaExe $irArgs -StdinText $input.StdinText
         } else {
             $null
         }
-        
-        if ($ast.ExitCode -eq 0 -and $ir.ExitCode -eq 0 -and (($ast.Output -join "`n") -ceq ($ir.Output -join "`n"))) {
+
+        if ($ast.ExitCode -eq $input.ExitCode -and $ir.ExitCode -eq $input.ExitCode -and (($ast.Output -join "`n") -ceq ($ir.Output -join "`n"))) {
             Write-Host "PASSED" -ForegroundColor Green
             $passed++
             

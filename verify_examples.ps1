@@ -19,15 +19,17 @@ $workDir = Join-Path ([IO.Path]::GetTempPath()) ("elba-example-verification-" + 
 New-Item -ItemType Directory -Path $workDir | Out-Null
 
 function Invoke-Captured {
-    param([String]$Command, [String[]]$Arguments)
+    param([String]$Command, [String[]]$Arguments, [String]$StdinText = "")
 
     # Elba currently writes program output through stderr. Windows PowerShell
     # wraps native stderr records and would stop here under the script-wide
     # ErrorActionPreference, so capture native output in Continue mode.
+    # Always pipe stdin (empty by default) so read_line() sees EOF instead
+    # of inheriting an interactive terminal.
     $previousErrorAction = $ErrorActionPreference
     $ErrorActionPreference = "Continue"
     try {
-        $output = @(& $Command @Arguments 2>&1 | ForEach-Object {
+        $output = @($StdinText | & $Command @Arguments 2>&1 | ForEach-Object {
             if ($_ -is [Management.Automation.ErrorRecord]) {
                 $_.Exception.Message
             } else {
@@ -41,6 +43,38 @@ function Invoke-Captured {
     [pscustomobject]@{
         ExitCode = $exitCode
         Output = $output
+    }
+}
+
+# Optional per-example inputs next to a .elba file:
+#   <name>.stdin    - text piped to the program's stdin
+#   <name>.args     - whitespace-separated program arguments
+#   <name>.exitcode - expected exit code (default 0)
+function Get-ProgramInput {
+    param([String]$BasePath)
+
+    $stdinText = ""
+    $stdinFile = "$BasePath.stdin"
+    if (Test-Path -LiteralPath $stdinFile) {
+        $stdinText = Get-Content -LiteralPath $stdinFile -Raw
+    }
+
+    $progArgs = @()
+    $argsFile = "$BasePath.args"
+    if (Test-Path -LiteralPath $argsFile) {
+        $progArgs = @((Get-Content -LiteralPath $argsFile -Raw) -split '\s+' | Where-Object { $_ -ne "" })
+    }
+
+    $expectedExit = 0
+    $exitFile = "$BasePath.exitcode"
+    if (Test-Path -LiteralPath $exitFile) {
+        $expectedExit = [int](Get-Content -LiteralPath $exitFile -Raw).Trim()
+    }
+
+    return @{
+        StdinText = $stdinText
+        Args = $progArgs
+        ExitCode = $expectedExit
     }
 }
 
@@ -67,15 +101,19 @@ try {
     foreach ($example in $examples) {
         Write-Host -NoNewline ("{0,-28}" -f $example.Name)
 
-        $ast = Invoke-Captured $elbaExe @("--no-bindings", $example.FullName)
-        if ($ast.ExitCode -ne 0) {
+        $input = Get-ProgramInput (Join-Path $example.DirectoryName $example.BaseName)
+        $astArgs = @("--no-bindings", $example.FullName) + $input.Args
+        $irArgs = @("--compile", "--run-ir", "--no-bindings", $example.FullName) + $input.Args
+
+        $ast = Invoke-Captured $elbaExe $astArgs -StdinText $input.StdinText
+        if ($ast.ExitCode -ne $input.ExitCode) {
             Write-Host " AST failed" -ForegroundColor Red
             $failed++
             continue
         }
 
-        $ir = Invoke-Captured $elbaExe @("--compile", "--run-ir", "--no-bindings", $example.FullName)
-        if ($ir.ExitCode -ne 0 -or !(Test-SameOutput -Expected $ast.Output -Actual $ir.Output)) {
+        $ir = Invoke-Captured $elbaExe $irArgs -StdinText $input.StdinText
+        if ($ir.ExitCode -ne $input.ExitCode -or !(Test-SameOutput -Expected $ast.Output -Actual $ir.Output)) {
             Write-Host " IR differs" -ForegroundColor Red
             $failed++
             continue
@@ -94,8 +132,8 @@ try {
             $failed++
             continue
         }
-        $cRun = Invoke-Captured $cExe @()
-        if ($cRun.ExitCode -ne 0 -or !(Test-SameOutput -Expected $ast.Output -Actual $cRun.Output)) {
+        $cRun = Invoke-Captured $cExe $input.Args -StdinText $input.StdinText
+        if ($cRun.ExitCode -ne $input.ExitCode -or !(Test-SameOutput -Expected $ast.Output -Actual $cRun.Output)) {
             Write-Host " C differs" -ForegroundColor Red
             $failed++
             continue
@@ -109,8 +147,8 @@ try {
             $failed++
             continue
         }
-        $llvmRun = Invoke-Captured $llvmExe @()
-        if ($llvmRun.ExitCode -ne 0 -or !(Test-SameOutput -Expected $ast.Output -Actual $llvmRun.Output)) {
+        $llvmRun = Invoke-Captured $llvmExe $input.Args -StdinText $input.StdinText
+        if ($llvmRun.ExitCode -ne $input.ExitCode -or !(Test-SameOutput -Expected $ast.Output -Actual $llvmRun.Output)) {
             Write-Host " LLVM differs" -ForegroundColor Red
             $failed++
             continue

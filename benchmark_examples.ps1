@@ -44,13 +44,15 @@ Write-Host "Testing $($exampleFiles.Count) example file(s)" -ForegroundColor Gre
 Write-Host ""
 
 function Invoke-Timed {
-    param([String]$Command, [String[]]$Arguments)
+    param([String]$Command, [String[]]$Arguments, [String]$StdinText = "")
 
     $previousErrorAction = $ErrorActionPreference
     $ErrorActionPreference = "Continue"
     try {
         $sw = [System.Diagnostics.Stopwatch]::StartNew()
-        $output = @(& $Command @Arguments 2>&1 | ForEach-Object {
+        # Always pipe stdin (empty by default) so read_line() sees EOF
+        # instead of inheriting an interactive terminal.
+        $output = @($StdinText | & $Command @Arguments 2>&1 | ForEach-Object {
             if ($_ -is [Management.Automation.ErrorRecord]) {
                 $_.Exception.Message
             } else {
@@ -70,12 +72,12 @@ function Invoke-Timed {
 }
 
 function Measure-Backend {
-    param([String]$Command, [String[]]$Arguments, [String[]]$ExpectedOutput)
+    param([String]$Command, [String[]]$Arguments, [String[]]$ExpectedOutput, [String]$StdinText = "")
 
     $times = @()
     $output = $null
     for ($i = 0; $i -lt 3; $i++) {
-        $run = Invoke-Timed $Command $Arguments
+        $run = Invoke-Timed $Command $Arguments -StdinText $StdinText
         if ($run.ExitCode -ne 0) {
             throw "Program exited with code $($run.ExitCode)"
         }
@@ -105,10 +107,23 @@ try {
         $name = $file.Name
         Write-Host -NoNewline "Benchmarking $name ... "
 
+        # Optional per-example inputs: <name>.stdin and <name>.args siblings.
+        $basePath = Join-Path $file.DirectoryName $file.BaseName
+        $stdinText = ""
+        if (Test-Path -LiteralPath "$basePath.stdin") {
+            $stdinText = Get-Content -LiteralPath "$basePath.stdin" -Raw
+        }
+        $progArgs = @()
+        if (Test-Path -LiteralPath "$basePath.args") {
+            $progArgs = @((Get-Content -LiteralPath "$basePath.args" -Raw) -split '\s+' | Where-Object { $_ -ne "" })
+        }
+
         try {
             if ($Backends) {
-                $ast = Measure-Backend $elbaExe @("--no-bindings", $file.FullName) $null
-                $ir = Measure-Backend $elbaExe @("--compile", "--run-ir", "--no-bindings", $file.FullName) $ast.Output
+                $astArgs = @("--no-bindings", $file.FullName) + $progArgs
+                $irArgs = @("--compile", "--run-ir", "--no-bindings", $file.FullName) + $progArgs
+                $ast = Measure-Backend $elbaExe $astArgs $null -StdinText $stdinText
+                $ir = Measure-Backend $elbaExe $irArgs $ast.Output -StdinText $stdinText
 
                 $cBase = Join-Path $workDir ($file.BaseName + "-c")
                 $cCompile = Invoke-Timed $elbaExe @("--compile", "--compile-c", "--no-bindings", "-o", $cBase, $file.FullName)
@@ -116,7 +131,7 @@ try {
                 if ($cCompile.ExitCode -ne 0 -or !(Test-Path -LiteralPath $cExe)) {
                     throw "C compile failed"
                 }
-                $cRun = Measure-Backend $cExe @() $ast.Output
+                $cRun = Measure-Backend $cExe $progArgs $ast.Output -StdinText $stdinText
 
                 $llvmBase = Join-Path $workDir ($file.BaseName + "-llvm")
                 $llvmCompile = Invoke-Timed $elbaExe @("--compile", "--compile-llvm", "--no-bindings", "-o", $llvmBase, $file.FullName)
@@ -124,7 +139,7 @@ try {
                 if ($llvmCompile.ExitCode -ne 0 -or !(Test-Path -LiteralPath $llvmExe)) {
                     throw "LLVM compile failed"
                 }
-                $llvmRun = Measure-Backend $llvmExe @() $ast.Output
+                $llvmRun = Measure-Backend $llvmExe $progArgs $ast.Output -StdinText $stdinText
 
                 $rowTime = $ast.Average + $ir.Average + $cRun.Average + $llvmRun.Average
                 $totalTime += $rowTime
@@ -137,7 +152,8 @@ try {
                     Llvm = $llvmRun.Average
                 }
             } else {
-                $run = Measure-Backend $elbaExe @($file.FullName) $null
+                $runArgs = @($file.FullName) + $progArgs
+                $run = Measure-Backend $elbaExe $runArgs $null -StdinText $stdinText
                 $totalTime += $run.Average
                 Write-Host "$([Math]::Round($run.Average, 2))ms" -ForegroundColor Green
                 $results += @{

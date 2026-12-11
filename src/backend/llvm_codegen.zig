@@ -195,6 +195,21 @@ pub const LLVMCodeGen = struct {
 
         try self.declareCFunction("exit", self.void_type, &[_]c.LLVMTypeRef{self.i32_type}, false);
         try self.declareCFunction(errno_function_name, self.ptr_type, &[_]c.LLVMTypeRef{}, false);
+        try self.declareCFunction("getchar", self.i32_type, &[_]c.LLVMTypeRef{}, false);
+        try self.declareCFunction("realloc", self.ptr_type, &[_]c.LLVMTypeRef{ self.ptr_type, self.i64_type }, false);
+
+        // Program arguments captured from the C entry point (see the entry
+        // function handling in generateFunction) for the get_args() builtin.
+        const argc_global = c.LLVMAddGlobal(self.module, self.i64_type, "elba_argc");
+        c.LLVMSetInitializer(argc_global, c.LLVMConstInt(self.i64_type, 0, 0));
+        c.LLVMSetGlobalConstant(argc_global, 0);
+        try self.functions.put("elba_argc", argc_global);
+        const argv_global = c.LLVMAddGlobal(self.module, self.ptr_type, "elba_argv");
+        c.LLVMSetInitializer(argv_global, c.LLVMConstNull(self.ptr_type));
+        c.LLVMSetGlobalConstant(argv_global, 0);
+        try self.functions.put("elba_argv", argv_global);
+
+        try self.defineReadLine();
 
         // pow - exponentiation used by the integer and float power opcode
         try self.declareCFunction("pow", self.f64_type, &[_]c.LLVMTypeRef{ self.f64_type, self.f64_type }, false);
@@ -243,6 +258,99 @@ pub const LLVMCodeGen = struct {
             .value = c.LLVMBuildExtractValue(self.builder, pair, 0, "checked_value"),
             .overflow = c.LLVMBuildExtractValue(self.builder, pair, 1, "checked_overflow"),
         };
+    }
+
+    /// Define `elba_read_line`: read one line from stdin with getchar(),
+    /// growing the buffer with realloc. The trailing newline (and a CR
+    /// before it) is stripped; EOF yields an empty string.
+    fn defineReadLine(self: *Self) !void {
+        const function_type = c.LLVMFunctionType(self.ptr_type, null, 0, 0);
+        const function = c.LLVMAddFunction(self.module, "elba_read_line", function_type);
+        try self.functions.put("elba_read_line", function);
+
+        const entry = c.LLVMAppendBasicBlockInContext(self.context, function, "entry");
+        const loop = c.LLVMAppendBasicBlockInContext(self.context, function, "read_loop");
+        const body = c.LLVMAppendBasicBlockInContext(self.context, function, "read_body");
+        const grow = c.LLVMAppendBasicBlockInContext(self.context, function, "read_grow");
+        const store_block = c.LLVMAppendBasicBlockInContext(self.context, function, "read_store");
+        const done = c.LLVMAppendBasicBlockInContext(self.context, function, "read_done");
+
+        const malloc_function = self.functions.get("malloc").?;
+        const realloc_function = self.functions.get("realloc").?;
+        const getchar_function = self.functions.get("getchar").?;
+
+        c.LLVMPositionBuilderAtEnd(self.builder, entry);
+        const buffer_slot = c.LLVMBuildAlloca(self.builder, self.ptr_type, "read_buffer_slot");
+        const capacity_slot = c.LLVMBuildAlloca(self.builder, self.i64_type, "read_capacity_slot");
+        const length_slot = c.LLVMBuildAlloca(self.builder, self.i64_type, "read_length_slot");
+        const zero = c.LLVMConstInt(self.i64_type, 0, 0);
+        const initial_capacity = c.LLVMConstInt(self.i64_type, 64, 0);
+        var malloc_arguments = [_]c.LLVMValueRef{initial_capacity};
+        const initial_buffer = c.LLVMBuildCall2(self.builder, c.LLVMGlobalGetValueType(malloc_function), malloc_function, &malloc_arguments, 1, "read_initial_buffer");
+        _ = c.LLVMBuildStore(self.builder, initial_buffer, buffer_slot);
+        _ = c.LLVMBuildStore(self.builder, initial_capacity, capacity_slot);
+        _ = c.LLVMBuildStore(self.builder, zero, length_slot);
+        _ = c.LLVMBuildBr(self.builder, loop);
+
+        c.LLVMPositionBuilderAtEnd(self.builder, loop);
+        var getchar_arguments = [_]c.LLVMValueRef{};
+        const ch = c.LLVMBuildCall2(self.builder, c.LLVMGlobalGetValueType(getchar_function), getchar_function, &getchar_arguments, 0, "read_char");
+        const eof = c.LLVMConstInt(self.i32_type, @bitCast(@as(i64, -1)), 0);
+        const is_eof = c.LLVMBuildICmp(self.builder, c.LLVMIntEQ, ch, eof, "read_is_eof");
+        const newline = c.LLVMConstInt(self.i32_type, '\n', 0);
+        const is_newline = c.LLVMBuildICmp(self.builder, c.LLVMIntEQ, ch, newline, "read_is_newline");
+        const finished = c.LLVMBuildOr(self.builder, is_eof, is_newline, "read_finished");
+        _ = c.LLVMBuildCondBr(self.builder, finished, done, body);
+
+        c.LLVMPositionBuilderAtEnd(self.builder, body);
+        const length = c.LLVMBuildLoad2(self.builder, self.i64_type, length_slot, "read_length");
+        const capacity = c.LLVMBuildLoad2(self.builder, self.i64_type, capacity_slot, "read_capacity");
+        // Keep one spare byte for the NUL terminator.
+        const one = c.LLVMConstInt(self.i64_type, 1, 0);
+        const needed = c.LLVMBuildAdd(self.builder, length, one, "read_needed");
+        const needs_grow = c.LLVMBuildICmp(self.builder, c.LLVMIntSGE, needed, capacity, "read_needs_grow");
+        _ = c.LLVMBuildCondBr(self.builder, needs_grow, grow, store_block);
+
+        // The grow block is entered from body with `length`/`capacity` SSA
+        // values that are not valid here; reload from the slots instead.
+        c.LLVMPositionBuilderAtEnd(self.builder, grow);
+        const grow_capacity = c.LLVMBuildLoad2(self.builder, self.i64_type, capacity_slot, "read_grow_capacity");
+        const buffer = c.LLVMBuildLoad2(self.builder, self.ptr_type, buffer_slot, "read_grow_buffer");
+        const two = c.LLVMConstInt(self.i64_type, 2, 0);
+        const new_capacity = c.LLVMBuildMul(self.builder, grow_capacity, two, "read_new_capacity");
+        var realloc_arguments = [_]c.LLVMValueRef{ buffer, new_capacity };
+        const new_buffer = c.LLVMBuildCall2(self.builder, c.LLVMGlobalGetValueType(realloc_function), realloc_function, &realloc_arguments, 2, "read_grown_buffer");
+        _ = c.LLVMBuildStore(self.builder, new_buffer, buffer_slot);
+        _ = c.LLVMBuildStore(self.builder, new_capacity, capacity_slot);
+        _ = c.LLVMBuildBr(self.builder, store_block);
+
+        c.LLVMPositionBuilderAtEnd(self.builder, store_block);
+        const store_buffer = c.LLVMBuildLoad2(self.builder, self.ptr_type, buffer_slot, "read_store_buffer");
+        const store_length = c.LLVMBuildLoad2(self.builder, self.i64_type, length_slot, "read_store_length");
+        var store_indices = [_]c.LLVMValueRef{store_length};
+        const destination = c.LLVMBuildGEP2(self.builder, self.i8_type, store_buffer, &store_indices, 1, "read_destination");
+        const ch_i8 = c.LLVMBuildTrunc(self.builder, ch, self.i8_type, "read_char_i8");
+        _ = c.LLVMBuildStore(self.builder, ch_i8, destination);
+        const next_length = c.LLVMBuildAdd(self.builder, store_length, one, "read_next_length");
+        _ = c.LLVMBuildStore(self.builder, next_length, length_slot);
+        _ = c.LLVMBuildBr(self.builder, loop);
+
+        c.LLVMPositionBuilderAtEnd(self.builder, done);
+        const final_buffer = c.LLVMBuildLoad2(self.builder, self.ptr_type, buffer_slot, "read_final_buffer");
+        const final_length = c.LLVMBuildLoad2(self.builder, self.i64_type, length_slot, "read_final_length");
+        // Strip a trailing CR (CRLF input) by shortening the length.
+        const has_cr = c.LLVMBuildICmp(self.builder, c.LLVMIntSGT, final_length, zero, "read_has_chars");
+        const last_index = c.LLVMBuildSub(self.builder, final_length, c.LLVMConstInt(self.i64_type, 1, 0), "read_last_index");
+        var last_indices = [_]c.LLVMValueRef{last_index};
+        const last_ptr = c.LLVMBuildGEP2(self.builder, self.i8_type, final_buffer, &last_indices, 1, "read_last_ptr");
+        const last_char = c.LLVMBuildLoad2(self.builder, self.i8_type, last_ptr, "read_last_char");
+        const is_cr = c.LLVMBuildICmp(self.builder, c.LLVMIntEQ, last_char, c.LLVMConstInt(self.i8_type, '\r', 0), "read_is_cr");
+        const strip_cr = c.LLVMBuildAnd(self.builder, has_cr, is_cr, "read_strip_cr");
+        const effective_length = c.LLVMBuildSelect(self.builder, strip_cr, last_index, final_length, "read_effective_length");
+        var end_indices = [_]c.LLVMValueRef{effective_length};
+        const terminator = c.LLVMBuildGEP2(self.builder, self.i8_type, final_buffer, &end_indices, 1, "read_terminator");
+        _ = c.LLVMBuildStore(self.builder, c.LLVMConstInt(self.i8_type, 0, 0), terminator);
+        _ = c.LLVMBuildRet(self.builder, final_buffer);
     }
 
     fn defineCheckedIntegerPow(self: *Self) !void {
@@ -507,6 +615,21 @@ pub const LLVMCodeGen = struct {
         // instruction metadata selects the concrete operations on that carrier.
         const return_type = self.i64_type;
 
+        // The IR entry function is the C entry point: declare it with the
+        // standard (argc, argv) parameters so get_args() can read them. The
+        // i64 return type is ABI-compatible with C int main on supported
+        // targets (the exit status is taken from the low bits of rax).
+        const is_entry_main = std.mem.eql(u8, func.name, "main") and func.param_count == 0 and func.type_params.len == 0;
+        if (is_entry_main) {
+            var entry_param_types = [_]c.LLVMTypeRef{ self.i32_type, self.ptr_type };
+            const entry_func_type = c.LLVMFunctionType(return_type, &entry_param_types, 2, 0);
+            const entry_name_z = try self.allocator.dupeSentinel(u8, func.name, 0);
+            defer self.allocator.free(entry_name_z);
+            const entry_func = c.LLVMAddFunction(self.module, entry_name_z.ptr, entry_func_type);
+            try self.functions.put(func.name, entry_func);
+            return;
+        }
+
         const total_param_count = func.param_count + func.type_params.len * 2;
         var param_types = try self.allocator.alloc(c.LLVMTypeRef, total_param_count);
         defer self.allocator.free(param_types);
@@ -589,6 +712,17 @@ pub const LLVMCodeGen = struct {
 
         // Position at entry and set up parameters
         c.LLVMPositionBuilderAtEnd(self.builder, entry_block);
+
+        // Capture argc/argv for the entry function (see declareLLVMFunction).
+        if (std.mem.eql(u8, func.name, "main") and func.param_count == 0 and func.type_params.len == 0) {
+            const argc_global = self.functions.get("elba_argc").?;
+            const argv_global = self.functions.get("elba_argv").?;
+            const argc_param = c.LLVMGetParam(llvm_func, 0);
+            const argv_param = c.LLVMGetParam(llvm_func, 1);
+            const argc_i64 = c.LLVMBuildZExt(self.builder, argc_param, self.i64_type, "entry_argc");
+            _ = c.LLVMBuildStore(self.builder, argc_i64, argc_global);
+            _ = c.LLVMBuildStore(self.builder, argv_param, argv_global);
+        }
 
         // Allocate space for parameters (use actual parameter names from IR)
         for (0..func.param_count) |i| {
@@ -801,6 +935,32 @@ pub const LLVMCodeGen = struct {
             .gte => try self.generateCompareOp(.gte, inst.operand3),
             .and_op => try self.generateLogicalOp(.and_op),
             .or_op => try self.generateLogicalOp(.or_op),
+            .bit_and, .bit_or, .bit_xor, .shl, .shr => {
+                const right = self.toI64(self.stack.pop() orelse return error.StackUnderflow);
+                const left = self.toI64(self.stack.pop() orelse return error.StackUnderflow);
+                const result = switch (inst.op) {
+                    .bit_and => c.LLVMBuildAnd(self.builder, left, right, "bit_and"),
+                    .bit_or => c.LLVMBuildOr(self.builder, left, right, "bit_or"),
+                    .bit_xor => c.LLVMBuildXor(self.builder, left, right, "bit_xor"),
+                    .shl, .shr => blk: {
+                        const zero = c.LLVMConstInt(self.i64_type, 0, 0);
+                        const sixty_three = c.LLVMConstInt(self.i64_type, 63, 0);
+                        const too_small = c.LLVMBuildICmp(self.builder, c.LLVMIntSLT, right, zero, "shift_amount_negative");
+                        const too_large = c.LLVMBuildICmp(self.builder, c.LLVMIntSGT, right, sixty_three, "shift_amount_too_large");
+                        try self.emitRuntimeGuardWithMessage(c.LLVMBuildOr(self.builder, too_small, too_large, "shift_amount_invalid"), "Invalid shift amount!");
+                        break :blk if (inst.op == .shl)
+                            c.LLVMBuildShl(self.builder, left, right, "shl")
+                        else
+                            c.LLVMBuildAShr(self.builder, left, right, "shr");
+                    },
+                    else => unreachable,
+                };
+                try self.stack.append(self.allocator, result);
+            },
+            .bit_not => {
+                const value = self.toI64(self.stack.pop() orelse return error.StackUnderflow);
+                try self.stack.append(self.allocator, c.LLVMBuildNot(self.builder, value, "bit_not"));
+            },
             .not_op => {
                 const value = self.stack.pop() orelse return error.StackUnderflow;
                 const zero = c.LLVMConstInt(self.i64_type, 0, 0);
@@ -924,6 +1084,41 @@ pub const LLVMCodeGen = struct {
                 // Convert pointer to i64 for stack storage (since our stack is i64-based)
                 const arr_as_i64 = c.LLVMBuildPtrToInt(self.builder, arr_ptr, self.i64_type, "arr_as_i64");
                 try self.stack.append(self.allocator, arr_as_i64);
+            },
+            .string_get => {
+                const index = self.toI64(self.stack.pop() orelse return error.StackUnderflow);
+                const string = self.toPtr(self.stack.pop() orelse return error.StackUnderflow);
+                const strlen_func = self.functions.get("strlen").?;
+                var strlen_arguments = [_]c.LLVMValueRef{string};
+                const string_length = c.LLVMBuildCall2(
+                    self.builder,
+                    c.LLVMGlobalGetValueType(strlen_func),
+                    strlen_func,
+                    &strlen_arguments,
+                    1,
+                    "string_get_length",
+                );
+                try self.emitIndexBoundsCheck(index, string_length);
+
+                const malloc_func = self.functions.get("malloc").?;
+                const two = c.LLVMConstInt(self.i64_type, 2, 0);
+                var malloc_arguments = [_]c.LLVMValueRef{two};
+                const buffer = c.LLVMBuildCall2(
+                    self.builder,
+                    c.LLVMGlobalGetValueType(malloc_func),
+                    malloc_func,
+                    &malloc_arguments,
+                    1,
+                    "string_get_buffer",
+                );
+                var source_indices = [_]c.LLVMValueRef{index};
+                const source = c.LLVMBuildGEP2(self.builder, self.i8_type, string, &source_indices, 1, "string_get_source");
+                const ch = c.LLVMBuildLoad2(self.builder, self.i8_type, source, "string_get_char");
+                _ = c.LLVMBuildStore(self.builder, ch, buffer);
+                var end_indices = [_]c.LLVMValueRef{c.LLVMConstInt(self.i64_type, 1, 0)};
+                const terminator = c.LLVMBuildGEP2(self.builder, self.i8_type, buffer, &end_indices, 1, "string_get_terminator");
+                _ = c.LLVMBuildStore(self.builder, c.LLVMConstInt(self.i8_type, 0, 0), terminator);
+                try self.stack.append(self.allocator, buffer);
             },
             .array_get => {
                 // Pop index and array pointer
@@ -1681,6 +1876,83 @@ pub const LLVMCodeGen = struct {
             return;
         }
 
+        if (std.mem.eql(u8, func_name, "read_line")) {
+            const read_line_func = self.functions.get("elba_read_line").?;
+            const result = c.LLVMBuildCall2(
+                self.builder,
+                c.LLVMGlobalGetValueType(read_line_func),
+                read_line_func,
+                null,
+                0,
+                "read_line",
+            );
+            try self.stack.append(self.allocator, result);
+            return;
+        }
+
+        if (std.mem.eql(u8, func_name, "get_args")) {
+            try self.generateGetArgs();
+            return;
+        }
+
+        if (std.mem.eql(u8, func_name, "exit")) {
+            const code = self.toI64(self.stack.pop() orelse return error.StackUnderflow);
+            const code_i32 = c.LLVMBuildTrunc(self.builder, code, self.i32_type, "exit_code");
+            const exit_func = self.functions.get("exit").?;
+            var exit_arguments = [_]c.LLVMValueRef{code_i32};
+            _ = c.LLVMBuildCall2(
+                self.builder,
+                c.LLVMGlobalGetValueType(exit_func),
+                exit_func,
+                &exit_arguments,
+                1,
+                "",
+            );
+            // exit() never returns; push a dummy to keep the simulated stack
+            // consistent for the (unreachable) continuation.
+            try self.stack.append(self.allocator, c.LLVMConstInt(self.i64_type, 0, 0));
+            return;
+        }
+
+        if (std.mem.eql(u8, func_name, "assert")) {
+            const message = self.toPtr(self.stack.pop() orelse return error.StackUnderflow);
+            const condition = self.toI64(self.stack.pop() orelse return error.StackUnderflow);
+            const llvm_function = self.current_function orelse return error.FunctionNotFound;
+            const failure_block = c.LLVMAppendBasicBlockInContext(self.context, llvm_function, "assert_failure");
+            const success_block = c.LLVMAppendBasicBlockInContext(self.context, llvm_function, "assert_success");
+            const zero = c.LLVMConstInt(self.i64_type, 0, 0);
+            const failed = c.LLVMBuildICmp(self.builder, c.LLVMIntEQ, condition, zero, "assert_failed");
+            _ = c.LLVMBuildCondBr(self.builder, failed, failure_block, success_block);
+
+            c.LLVMPositionBuilderAtEnd(self.builder, failure_block);
+            const printf_func = self.functions.get("printf").?;
+            const fmt = try self.createStringConstant("Assertion failed: %s\n");
+            var printf_arguments = [_]c.LLVMValueRef{ fmt, message };
+            _ = c.LLVMBuildCall2(
+                self.builder,
+                c.LLVMGlobalGetValueType(printf_func),
+                printf_func,
+                &printf_arguments,
+                2,
+                "",
+            );
+            const exit_func = self.functions.get("exit").?;
+            var exit_arguments = [_]c.LLVMValueRef{c.LLVMConstInt(self.i32_type, 1, 0)};
+            _ = c.LLVMBuildCall2(
+                self.builder,
+                c.LLVMGlobalGetValueType(exit_func),
+                exit_func,
+                &exit_arguments,
+                1,
+                "",
+            );
+            _ = c.LLVMBuildUnreachable(self.builder);
+
+            c.LLVMPositionBuilderAtEnd(self.builder, success_block);
+            try self.stack.append(self.allocator, c.LLVMConstInt(self.i64_type, 0, 0));
+            return;
+        }
+
         if (std.mem.eql(u8, func_name, "str_len")) {
             try self.generateStrLen();
             return;
@@ -2014,6 +2286,66 @@ pub const LLVMCodeGen = struct {
         );
 
         try self.stack.append(self.allocator, buffer);
+    }
+
+    fn generateGetArgs(self: *Self) !void {
+        const llvm_function = self.current_function orelse return error.FunctionNotFound;
+        const argc_global = self.functions.get("elba_argc").?;
+        const argv_global = self.functions.get("elba_argv").?;
+        const argc = c.LLVMBuildLoad2(self.builder, self.i64_type, argc_global, "get_args_argc");
+        const argv = c.LLVMBuildLoad2(self.builder, self.ptr_type, argv_global, "get_args_argv");
+
+        const zero = c.LLVMConstInt(self.i64_type, 0, 0);
+        const one = c.LLVMConstInt(self.i64_type, 1, 0);
+        const count = c.LLVMBuildSub(self.builder, argc, one, "get_args_count_raw");
+        const has_args = c.LLVMBuildICmp(self.builder, c.LLVMIntSGT, count, zero, "get_args_has_args");
+        const effective_count = c.LLVMBuildSelect(self.builder, has_args, count, zero, "get_args_count");
+
+        const size = c.LLVMBuildAdd(self.builder, effective_count, one, "get_args_size");
+        const eight = c.LLVMConstInt(self.i64_type, 8, 0);
+        const total_bytes = c.LLVMBuildMul(self.builder, size, eight, "get_args_bytes");
+        const malloc_func = self.functions.get("malloc").?;
+        var malloc_arguments = [_]c.LLVMValueRef{total_bytes};
+        const array = c.LLVMBuildCall2(
+            self.builder,
+            c.LLVMGlobalGetValueType(malloc_func),
+            malloc_func,
+            &malloc_arguments,
+            1,
+            "get_args_array",
+        );
+        _ = c.LLVMBuildStore(self.builder, effective_count, array);
+
+        const index_slot = c.LLVMBuildAlloca(self.builder, self.i64_type, "get_args_index");
+        _ = c.LLVMBuildStore(self.builder, zero, index_slot);
+
+        const loop_block = c.LLVMAppendBasicBlockInContext(self.context, llvm_function, "get_args_loop");
+        const body_block = c.LLVMAppendBasicBlockInContext(self.context, llvm_function, "get_args_body");
+        const done_block = c.LLVMAppendBasicBlockInContext(self.context, llvm_function, "get_args_done");
+        _ = c.LLVMBuildBr(self.builder, loop_block);
+
+        c.LLVMPositionBuilderAtEnd(self.builder, loop_block);
+        const index = c.LLVMBuildLoad2(self.builder, self.i64_type, index_slot, "get_args_index_load");
+        const in_range = c.LLVMBuildICmp(self.builder, c.LLVMIntSLT, index, effective_count, "get_args_in_range");
+        _ = c.LLVMBuildCondBr(self.builder, in_range, body_block, done_block);
+
+        c.LLVMPositionBuilderAtEnd(self.builder, body_block);
+        const body_index = c.LLVMBuildLoad2(self.builder, self.i64_type, index_slot, "get_args_body_index");
+        // argv[body_index + 1] (skipping the program name) -> array[body_index + 1]
+        const argv_index = c.LLVMBuildAdd(self.builder, body_index, one, "get_args_argv_index");
+        var argv_indices = [_]c.LLVMValueRef{argv_index};
+        const argv_slot = c.LLVMBuildGEP2(self.builder, self.ptr_type, argv, &argv_indices, 1, "get_args_argv_slot");
+        const arg_string = c.LLVMBuildLoad2(self.builder, self.ptr_type, argv_slot, "get_args_arg");
+        const arg_bits = c.LLVMBuildPtrToInt(self.builder, arg_string, self.i64_type, "get_args_arg_bits");
+        var array_indices = [_]c.LLVMValueRef{argv_index};
+        const element_slot = c.LLVMBuildGEP2(self.builder, self.i64_type, array, &array_indices, 1, "get_args_element");
+        _ = c.LLVMBuildStore(self.builder, arg_bits, element_slot);
+        const next_index = c.LLVMBuildAdd(self.builder, body_index, one, "get_args_next_index");
+        _ = c.LLVMBuildStore(self.builder, next_index, index_slot);
+        _ = c.LLVMBuildBr(self.builder, loop_block);
+
+        c.LLVMPositionBuilderAtEnd(self.builder, done_block);
+        try self.stack.append(self.allocator, array);
     }
 
     fn generateStrLen(self: *Self) !void {

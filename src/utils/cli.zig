@@ -13,6 +13,7 @@ pub const Command = enum {
 pub const Options = struct {
     command: Command,
     file_path: ?[]const u8,
+    program_args: []const []const u8 = &.{},
     verbose: bool,
     no_execute: bool, // Type check only
     show_ast: bool,
@@ -54,6 +55,10 @@ pub const Options = struct {
         if (self.output_file) |output| {
             self.allocator.free(output);
         }
+        for (self.program_args) |arg| {
+            self.allocator.free(arg);
+        }
+        self.allocator.free(self.program_args);
     }
 };
 
@@ -121,13 +126,22 @@ pub fn parseArgs(allocator: std.mem.Allocator, args: []const [:0]const u8) !Opti
             std.debug.print("Unknown option: {s}\n", .{arg});
             options.command = .help;
             return options;
-        } else {
-            // Assume it's a file path - duplicate it since args will be freed
+        } else if (options.file_path == null) {
+            // The first positional argument is the program file.
             options.file_path = try allocator.dupe(u8, arg);
             // Only set to run if no other command was specified
             if (options.command != .compile and options.command != .check) {
                 options.command = .run;
             }
+        } else {
+            // Subsequent positionals are arguments to the program itself,
+            // exposed through the get_args() builtin.
+            var collected = try std.ArrayList([]const u8).initCapacity(allocator, options.program_args.len + 1);
+            defer collected.deinit(allocator);
+            try collected.appendSlice(allocator, options.program_args);
+            try collected.append(allocator, try allocator.dupe(u8, arg));
+            allocator.free(options.program_args);
+            options.program_args = try collected.toOwnedSlice(allocator);
         }
     }
 

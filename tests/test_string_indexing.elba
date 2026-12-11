@@ -1,0 +1,27 @@
+// String indexing yields a one-character string (byte-indexed)
+
+const s: str = "hello";
+println(s[0]);
+println(s[4]);
+println(str_char_at(s, 1));
+println(str_concat(s[0], s[4]));
+println(bool_to_str(s[0] == "h"));
+println(int_to_str(str_len(s[2])));
+
+fn first_char(t: str) -> str {
+    return t[0];
+}
+println(first_char("xyz"));
+
+const words: []str = ["ab", "cd"];
+println(words[1][0]);
+println(words[0][1]);
+
+// Rebuild a reversed string with indexing
+let reversed: str = "";
+let i: int = str_len(s) - 1;
+while (i >= 0) {
+    reversed = str_concat(reversed, s[i]);
+    i -= 1;
+}
+println(reversed);

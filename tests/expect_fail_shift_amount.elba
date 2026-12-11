@@ -1,0 +1,2 @@
+// Shift amounts must be between 0 and 63.
+println(int_to_str(1 << 64));

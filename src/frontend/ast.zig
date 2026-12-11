@@ -322,6 +322,12 @@ pub const Expr = union(enum) {
         div,
         mod,
         pow,
+        // Bitwise (int operands only)
+        bit_and,
+        bit_or,
+        bit_xor,
+        shift_left,
+        shift_right,
         // Comparison
         equal,
         not_equal,
@@ -337,6 +343,7 @@ pub const Expr = union(enum) {
     pub const UnaryOp = enum {
         logical_not,
         negate,
+        bit_not,
     };
 };
 

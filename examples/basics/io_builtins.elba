@@ -1,0 +1,16 @@
+// Program arguments, stdin lines, and assertions
+// Run with: elba io_builtins.elba Ada Lovelace  (then type two lines)
+
+const args: []str = get_args();
+println(int_to_str(array_len(args)));
+for (a in args) {
+    println(str_concat("arg: ", a));
+}
+
+const name: str = read_line();
+println(str_concat("hello, ", name));
+const reply: str = read_line();
+println(str_concat("you said: ", reply));
+
+assert(array_len(args) == 2, "expected two program arguments");
+println("done");
