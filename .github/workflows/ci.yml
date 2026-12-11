@@ -40,7 +40,7 @@ jobs:
         with:
           msystem: UCRT64
           update: true
-          install: mingw-w64-ucrt-x86_64-llvm mingw-w64-ucrt-x86_64-gcc
+          install: mingw-w64-ucrt-x86_64-llvm mingw-w64-ucrt-x86_64-llvm-tools mingw-w64-ucrt-x86_64-gcc
 
       - name: Add LLVM and GCC to PATH
         if: runner.os == 'Windows'

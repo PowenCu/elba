@@ -243,7 +243,9 @@ pub const CCodeGen = struct {
 
         // Enable compiler optimizations
         try self.writeLine("#ifdef __GNUC__");
-        try self.writeLine("#pragma GCC optimize(\"O3,inline,fast-math\")");
+        // Note: fast-math must not be enabled; it lets gcc optimize away the
+        // isfinite() guards that reject non-finite float parsing/conversion.
+        try self.writeLine("#pragma GCC optimize(\"O3,inline\")");
         try self.writeLine("#endif");
         try self.writeLine("");
 
