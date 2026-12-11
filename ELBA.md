@@ -85,6 +85,7 @@ base_type   ::= "int"
               | "[" "]" base_type       (* array type:  []int, []str, … *)
               | "Result" "<" type "," type ">"   (* builtin result type *)
               | "Future" "<" type ">"            (* builtin future type *)
+              | "fn" "(" ( type ( "," type )* )? ")" ( "->" type )?   (* function type *)
               | IDENT type_args?        (* user-defined / generic instance *)
 
 type_args   ::= "<" type ( "," type )* ">"
@@ -169,6 +170,7 @@ match_expr  ::= "match" "(" expr ")" "{" match_arm ( "," match_arm )* ","? "}"
 match_arm   ::= pattern "=>" expr
 
 pattern     ::= "is" type ( "as" IDENT )?        (* type test / payload binding *)
+              | ( "ok" | "err" ) "(" ( IDENT | "_" )? ")"   (* result payload binding *)
               | "_"                              (* wildcard *)
               | IDENT                             (* binding *)
               | signed_int ( ".." signed_int )? (* integer literal / range *)
@@ -182,12 +184,14 @@ signed_float ::= "-"? FLOAT_LIT
 ```
 
 Integer ranges choose their direction from their bounds: `1..5` increments and `5..1` decrements. Adding `=` includes the final bound. `break;` and `continue;` always target the nearest enclosing loop.
-Match arms are checked in source order. `is Type` tests a value's runtime type, and `is Type as name` binds the matching value in that arm. Boolean matches may omit a catch-all after covering both values, integer matches may omit one when their literal/range union covers the full signed 64-bit domain, union matches may cover each member with type patterns, and optional matches may cover the payload type plus `null`. Other subject types require a wildcard, binding, or matching type-pattern catch-all.
+Match arms are checked in source order. `is Type` tests a value's runtime type, and `is Type as name` binds the matching value in that arm. Boolean matches may omit a catch-all after covering both values, integer matches may omit one when their literal/range union covers the full signed 64-bit domain, union matches may cover each member with type patterns, optional matches may cover the payload type plus `null`, and `Result` matches may cover both `ok(...)` and `err(...)` payload patterns. Other subject types require a wildcard, binding, or matching type-pattern catch-all.
 Inside a function returning an optional type, postfix `?` propagates `null` from an optional expression and unwraps its payload otherwise. The expression must be optional, and its payload must be compatible with the enclosing function's optional return type. Inside a function returning `Result<T, E>`, postfix `?` on a `Result` expression returns the error value unchanged when it is an `err`, and unwraps the `ok` payload otherwise; the result's error type must be compatible with the enclosing function's error type.
 
 `ok(payload)` and `err(payload)` build `Result` values. The unconstrained side of a freshly built value is compatible with any result type whose other side matches, so `ok(42)` may be returned from a function declared `-> Result<int, str>`.
 
-An `async fn` declaration returns `Future<T>` where `T` is its declared return type. Calling an async function executes it eagerly and returns a completed future; `await future` unwraps the completed value. `await` is valid inside async functions and at the top level, and requires a `Future` operand. Async generic functions are not supported. `Result` and `Future` are builtin type names and shadow user-defined structs with those names in type position.
+An `async fn` declaration returns `Future<T>` where `T` is its declared return type. Calling an async function executes it eagerly and returns a completed future; `await future` unwraps the completed value. `await` is valid inside async functions and at the top level, and requires a `Future` operand. Async generic functions are supported. `Result` and `Future` are builtin type names and shadow user-defined structs with those names in type position.
+
+Top-level functions can be passed as arguments to parameters declared with function types (for example `operation: fn(int) -> int`) and invoked through those parameters. Nested closures cannot be passed, function values cannot be returned or stored in aggregates, and function values are not comparable.
 
 ---
 

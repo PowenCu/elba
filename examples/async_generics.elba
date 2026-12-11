@@ -1,0 +1,34 @@
+struct Point {
+    x: int;
+    y: int;
+}
+
+async fn identity<T>(value: T) -> T {
+    return value;
+}
+
+async fn wrap_ok<T>(value: T) -> Result<T, str> {
+    return ok(value);
+}
+
+async fn chained<T>(value: T) -> T {
+    let inner = wrap_ok<T>(value);
+    let result: Result<T, str> = await inner;
+    return result?;
+}
+
+async fn make_point() -> Point {
+    return Point { x: 4; y: 5 };
+}
+
+println(await identity<int>(21));
+println(await identity<str>("hello"));
+
+let pending = identity<float>(2.5);
+println(pending);
+println(await pending);
+
+println(await chained<int>(33));
+println(await chained<str>("done"));
+
+println(await make_point());

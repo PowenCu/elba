@@ -25,6 +25,11 @@ pub const Type = union(enum) {
     pub const FunctionType = struct {
         parameter_types: []Type,
         return_type: *Type,
+        // True when the value originates from a top-level function declaration
+        // (or a function-typed parameter). Only top-level functions may be
+        // passed as arguments; nested closures are rejected at call sites.
+        // Ignored by eql/isTypeCompatible signature comparisons.
+        top_level: bool = true,
     };
 
     pub const GenericInstance = struct {
@@ -196,11 +201,17 @@ pub const Expr = union(enum) {
         wildcard: void, // _ pattern (catches anything without binding)
         range: Range, // Range pattern like 1..10
         type_pattern: TypePattern,
+        result_pattern: ResultPattern, // ok(x) / err(e) patterns for Result values
     };
 
     pub const TypePattern = struct {
         typ: Type,
         binding: ?[]const u8 = null,
+    };
+
+    pub const ResultPattern = struct {
+        is_ok: bool, // true for ok(...), false for err(...)
+        binding: ?[]const u8 = null, // Payload binding name; null for `_` or bare ok()/err()
     };
 
     pub const Range = struct {

@@ -24,6 +24,7 @@ pub const GenericFnTemplate = struct {
     type_params: [][]const u8,
     parameters: []Stmt.Parameter,
     body: *Expr,
+    is_async: bool = false,
 };
 
 pub const MethodValue = struct {
@@ -196,6 +197,16 @@ pub const Environment = struct {
         return null;
     }
 
+    pub fn getGenericFn(self: *Environment, name: []const u8) ?GenericFnTemplate {
+        if (self.generic_functions.get(name)) |template| {
+            return template;
+        }
+        if (self.parent) |parent| {
+            return parent.getGenericFn(name);
+        }
+        return null;
+    }
+
     pub fn setBuiltin(self: *Environment, name: []const u8, builtin: BuiltinFn) !void {
         try self.builtins.put(name, builtin);
     }
@@ -257,6 +268,7 @@ pub fn evalStmt(stmt: *const Stmt, env: *Environment) error{ UndefinedVariable, 
                     .type_params = decl.type_params,
                     .parameters = decl.parameters,
                     .body = decl.body,
+                    .is_async = decl.is_async,
                 });
             } else {
                 const captures = try env.captureVisibleValues();
@@ -642,6 +654,14 @@ pub fn evalExpr(expr: *const Expr, env: *Environment) error{ UndefinedVariable, 
                         if (arm.pattern.type_pattern.binding) |name| {
                             try scoped_env.setLocal(name, match_value);
                         }
+                    } else if (arm.pattern == .result_pattern) {
+                        if (arm.pattern.result_pattern.binding) |name| {
+                            const payload = if (arm.pattern.result_pattern.is_ok)
+                                match_value.result_ok.*
+                            else
+                                match_value.result_err.*;
+                            try scoped_env.setLocal(name, payload);
+                        }
                     }
 
                     return try evalExpr(arm.body, &scoped_env);
@@ -725,12 +745,13 @@ pub fn evalExpr(expr: *const Expr, env: *Environment) error{ UndefinedVariable, 
 
             // If not found, try generic function template
             if (fn_value_opt == null and call.type_args.len > 0) {
-                if (env.generic_functions.get(function_name)) |template| {
+                if (env.getGenericFn(function_name)) |template| {
                     // For execution, we treat generic functions as regular functions
                     // Type substitution was already done at type-check time
                     fn_value_opt = FnValue{
                         .parameters = template.parameters,
                         .body = template.body,
+                        .is_async = template.is_async,
                     };
                     is_generic = true;
                 }
@@ -1005,6 +1026,9 @@ fn matchPattern(pattern: Expr.Pattern, value: Value) !bool {
         .wildcard => return true, // _ matches everything
         .variable => return true, // Variable binding matches everything
         .type_pattern => |type_pattern| return valueMatchesType(value, type_pattern.typ),
+        .result_pattern => |result_pattern| {
+            return if (result_pattern.is_ok) value == .result_ok else value == .result_err;
+        },
         .literal => |lit| {
             // Check if literal matches value
             return switch (lit) {

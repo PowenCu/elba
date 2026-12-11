@@ -130,6 +130,9 @@ pub const VarInfo = struct {
 pub const FnSignature = struct {
     param_types: []Type,
     return_type: Type,
+    // False for functions declared inside another scope (nested closures);
+    // only top-level functions may be passed as arguments.
+    is_top_level: bool = true,
 };
 
 // Generic function template
@@ -138,6 +141,7 @@ pub const GenericFnTemplate = struct {
     parameters: []Stmt.Parameter,
     return_type: Type,
     body: *const Expr,
+    is_async: bool = false,
 };
 
 pub const MethodSignature = struct {
@@ -744,6 +748,17 @@ fn inferExprWithExpected(expr: *const Expr, expected_type: Type, env: *TypeEnvir
                                 .mutable = false,
                             });
                         },
+                        .result_pattern => |result_pattern| if (result_pattern.binding) |name| {
+                            const resolved_match = resolveTypeAlias(match_type, env);
+                            const payload_type = if (resolved_match == .result)
+                                resolveTypeAlias(
+                                    if (result_pattern.is_ok) resolved_match.result.ok_type.* else resolved_match.result.err_type.*,
+                                    env,
+                                )
+                            else
+                                .unknown;
+                            try arm_env.set(name, .{ .typ = payload_type, .mutable = false });
+                        },
                         else => {},
                     }
                     const arm_type = try inferExprWithExpected(arm.body, resolved_expected, &arm_env);
@@ -777,6 +792,20 @@ fn containsFunctionType(typ: Type) bool {
         } else false,
         else => false,
     };
+}
+
+fn checkFunctionArgument(arg_type: Type) error{TypeError}!void {
+    if (!containsFunctionType(arg_type)) return;
+    const resolved = arg_type;
+    if (resolved == .function) {
+        if (!resolved.function.top_level) {
+            std.debug.print("Type error: Only top-level functions can be passed as arguments\n", .{});
+            return error.TypeError;
+        }
+        return;
+    }
+    std.debug.print("Type error: Aggregates containing function values cannot be passed as arguments\n", .{});
+    return error.TypeError;
 }
 
 fn checkFunctionValueStorage(name: []const u8, value: *const Expr, typ: Type) error{TypeError}!void {
@@ -877,10 +906,6 @@ pub fn checkStmt(stmt: *const Stmt, env: *TypeEnvironment) error{ TypeError, Und
         },
         .fn_decl => |decl| {
             // Check if this is a generic function
-            if (decl.type_params.len > 0 and decl.is_async) {
-                std.debug.print("Type error: Async generic functions are not supported yet\n", .{});
-                return error.TypeError;
-            }
             if (decl.type_params.len > 0) {
                 // Convert user_type references to generic_param if they match type parameter names
                 var generic_params = try env.allocator.alloc(Parameter, decl.parameters.len);
@@ -896,12 +921,18 @@ pub fn checkStmt(stmt: *const Stmt, env: *TypeEnvironment) error{ TypeError, Und
 
                 const converted_return = convertToGenericType(decl.return_type, decl.type_params);
 
+                if (containsFunctionType(converted_return)) {
+                    std.debug.print("Type error: Function '{s}' cannot return a function value\n", .{decl.name});
+                    return error.TypeError;
+                }
+
                 // Store as generic template with converted types
                 try env.setGenericFn(decl.name, .{
                     .type_params = decl.type_params,
                     .parameters = generic_params,
                     .return_type = converted_return,
                     .body = decl.body,
+                    .is_async = decl.is_async,
                 });
                 return;
             }
@@ -926,10 +957,17 @@ pub fn checkStmt(stmt: *const Stmt, env: *TypeEnvironment) error{ TypeError, Und
                 break :blk Type{ .future = inner_type };
             } else resolved_return_type;
 
+            // Functions cannot return function values yet.
+            if (containsFunctionType(resolved_return_type)) {
+                std.debug.print("Type error: Function '{s}' cannot return a function value\n", .{decl.name});
+                return error.TypeError;
+            }
+
             // Register function signature
             try env.setFn(decl.name, .{
                 .param_types = param_types,
                 .return_type = effective_return_type,
+                .is_top_level = env.parent == null,
             });
 
             // Type check function body in new scope with parameters
@@ -1139,6 +1177,23 @@ fn checkPatternType(pattern: Expr.Pattern, match_type: Type, env: *TypeEnvironme
                 return error.TypeError;
             }
         },
+        .result_pattern => |result_pattern| {
+            const resolved_match = resolveTypeAlias(match_type, env);
+            if (resolved_match != .result) {
+                std.debug.print("Type error: ok()/err() patterns can only match Result values\n", .{});
+                return error.TypeError;
+            }
+            if (result_pattern.binding != null) {
+                const payload_type = resolveTypeAlias(
+                    if (result_pattern.is_ok) resolved_match.result.ok_type.* else resolved_match.result.err_type.*,
+                    env,
+                );
+                if (payload_type == .unknown) {
+                    std.debug.print("Type error: Cannot bind payload of an unconstrained Result side\n", .{});
+                    return error.TypeError;
+                }
+            }
+        },
         .literal => |literal| {
             const literal_type: Type = switch (literal) {
                 .int => .int,
@@ -1229,6 +1284,8 @@ fn checkMatchExhaustiveness(match_expr: Expr.Match, match_type: Type, env: *Type
     var has_null = false;
     var has_full_type_pattern = false;
     var has_optional_payload = false;
+    var has_ok = false;
+    var has_err = false;
     const covered_union_members = if (match_type == .union_type)
         try allocator.alloc(bool, match_type.union_type.len)
     else
@@ -1243,6 +1300,7 @@ fn checkMatchExhaustiveness(match_expr: Expr.Match, match_type: Type, env: *Type
             (match_type == .int and intervalCovered(integer_domain, intervals.items)) or
             has_full_type_pattern or
             (match_type == .optional and has_null and has_optional_payload) or
+            (match_type == .result and has_ok and has_err) or
             (covered_union_members != null and blk: {
                 for (covered_union_members.?) |covered| {
                     if (!covered) break :blk false;
@@ -1278,6 +1336,21 @@ fn checkMatchExhaustiveness(match_expr: Expr.Match, match_type: Type, env: *Type
                 if (!newly_covered) {
                     std.debug.print("Type error: Match arm {d} is already covered by earlier type patterns\n", .{index + 1});
                     return error.TypeError;
+                }
+            },
+            .result_pattern => |result_pattern| {
+                if (result_pattern.is_ok) {
+                    if (has_ok) {
+                        std.debug.print("Type error: Match arm {d} duplicates an earlier ok() pattern\n", .{index + 1});
+                        return error.TypeError;
+                    }
+                    has_ok = true;
+                } else {
+                    if (has_err) {
+                        std.debug.print("Type error: Match arm {d} duplicates an earlier err() pattern\n", .{index + 1});
+                        return error.TypeError;
+                    }
+                    has_err = true;
                 }
             },
             .range => {
@@ -1341,6 +1414,7 @@ fn checkMatchExhaustiveness(match_expr: Expr.Match, match_type: Type, env: *Type
         (match_type == .int and intervalCovered(integer_domain, intervals.items)) or
         has_full_type_pattern or
         (match_type == .optional and has_null and has_optional_payload) or
+        (match_type == .result and has_ok and has_err) or
         (covered_union_members != null and blk: {
             for (covered_union_members.?) |covered| {
                 if (!covered) break :blk false;
@@ -1434,6 +1508,7 @@ pub fn inferExpr(expr: *const Expr, env: *TypeEnvironment) error{ TypeError, Und
                 return .{ .function = .{
                     .parameter_types = parameter_types,
                     .return_type = return_type,
+                    .top_level = signature.is_top_level,
                 } };
             }
             std.debug.print("Type error: Undefined variable '{s}'\n", .{name});
@@ -1802,6 +1877,7 @@ pub fn inferExpr(expr: *const Expr, env: *TypeEnvironment) error{ TypeError, Und
                     }
                     for (call.arguments, function_type.parameter_types) |argument, parameter_type| {
                         const argument_type = try inferExprWithExpected(argument, parameter_type, env);
+                        try checkFunctionArgument(argument_type);
                         if (!isTypeCompatible(argument_type, parameter_type)) {
                             std.debug.print("Type error: Function value argument type does not match its signature\n", .{});
                             return error.TypeError;
@@ -1946,7 +2022,15 @@ pub fn inferExpr(expr: *const Expr, env: *TypeEnvironment) error{ TypeError, Und
                     param_types[i] = try substituteTypeAlloc(env.allocator, param.typ, template.type_params, call.type_args, env);
                 }
 
-                const return_type = try substituteTypeAlloc(env.allocator, template.return_type, template.type_params, call.type_args, env);
+                const substituted_return = try substituteTypeAlloc(env.allocator, template.return_type, template.type_params, call.type_args, env);
+                // Async generic functions return a Future of the substituted return type.
+                const return_type: Type = if (template.is_async) blk: {
+                    const root = env.rootEnv();
+                    const inner_type = try root.allocator.create(Type);
+                    inner_type.* = substituted_return;
+                    try root.allocated_types.append(root.allocator, inner_type);
+                    break :blk Type{ .future = inner_type };
+                } else substituted_return;
 
                 // Check argument count and types
                 if (call.arguments.len != param_types.len) {
@@ -1993,6 +2077,7 @@ pub fn inferExpr(expr: *const Expr, env: *TypeEnvironment) error{ TypeError, Und
             // Check argument types
             for (call.arguments, 0..) |arg, i| {
                 const arg_type = try inferExprWithExpected(arg, signature.param_types[i], env);
+                try checkFunctionArgument(arg_type);
                 // Use isTypeCompatible to allow passing values to union parameters
                 if (!isTypeCompatible(arg_type, signature.param_types[i])) {
                     var buf1: [256]u8 = undefined;
@@ -2393,6 +2478,17 @@ pub fn inferExpr(expr: *const Expr, env: *TypeEnvironment) error{ TypeError, Und
                         .mutable = false,
                     });
                 },
+                .result_pattern => |result_pattern| if (result_pattern.binding) |name| {
+                    const resolved_match = resolveTypeAlias(match_type, env);
+                    const payload_type = if (resolved_match == .result)
+                        resolveTypeAlias(
+                            if (result_pattern.is_ok) resolved_match.result.ok_type.* else resolved_match.result.err_type.*,
+                            env,
+                        )
+                    else
+                        .unknown;
+                    try scoped_env.set(name, .{ .typ = payload_type, .mutable = false });
+                },
                 else => {},
             }
 
@@ -2411,6 +2507,17 @@ pub fn inferExpr(expr: *const Expr, env: *TypeEnvironment) error{ TypeError, Und
                             .typ = resolveTypeAlias(type_pattern.typ, env),
                             .mutable = false,
                         });
+                    },
+                    .result_pattern => |result_pattern| if (result_pattern.binding) |name| {
+                        const resolved_match = resolveTypeAlias(match_type, env);
+                        const payload_type = if (resolved_match == .result)
+                            resolveTypeAlias(
+                                if (result_pattern.is_ok) resolved_match.result.ok_type.* else resolved_match.result.err_type.*,
+                                env,
+                            )
+                        else
+                            .unknown;
+                        try arm_env.set(name, .{ .typ = payload_type, .mutable = false });
                     },
                     else => {},
                 }

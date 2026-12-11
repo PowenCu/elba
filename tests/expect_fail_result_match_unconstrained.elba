@@ -1,0 +1,5 @@
+let value = ok(5);
+println(match (value) {
+    ok(v) => int_to_str(v),
+    err(e) => e,
+});

@@ -43,6 +43,8 @@ pub const IrGenerator = struct {
     closure_capture_name_lists: std.ArrayList([]const []const u8),
     closure_capture_type_lists: std.ArrayList([]const ir.ValueType),
     function_value_returns: std.StringHashMap(ir.ValueType), // function -> primitive/runtime representation
+    function_ids: std.StringHashMap(i64), // top-level function -> runtime reference id (0 = invalid)
+    next_function_id: i64,
     function_return_types: std.StringHashMap(Type), // function -> declared return type template
     function_parameter_types: std.StringHashMap([]const Type), // function -> declared parameter types
     function_type_params: std.StringHashMap([]const []const u8), // function -> generic parameter names
@@ -78,6 +80,8 @@ pub const IrGenerator = struct {
             .closure_capture_name_lists = std.ArrayList([]const []const u8).initCapacity(allocator, 0) catch unreachable,
             .closure_capture_type_lists = std.ArrayList([]const ir.ValueType).initCapacity(allocator, 0) catch unreachable,
             .function_value_returns = std.StringHashMap(ir.ValueType).init(allocator),
+            .function_ids = std.StringHashMap(i64).init(allocator),
+            .next_function_id = 1,
             .function_return_types = std.StringHashMap(Type).init(allocator),
             .function_parameter_types = std.StringHashMap([]const Type).init(allocator),
             .function_type_params = std.StringHashMap([]const []const u8).init(allocator),
@@ -115,6 +119,7 @@ pub const IrGenerator = struct {
         for (self.closure_capture_type_lists.items) |types| self.allocator.free(types);
         self.closure_capture_type_lists.deinit(self.allocator);
         self.function_value_returns.deinit();
+        self.function_ids.deinit();
         self.function_return_types.deinit();
         var parameter_type_iter = self.function_parameter_types.iterator();
         while (parameter_type_iter.next()) |entry| self.allocator.free(entry.value_ptr.*);
@@ -600,6 +605,15 @@ pub const IrGenerator = struct {
         return std.mem.lessThan(u8, left, right);
     }
 
+    const FunctionIdEntry = struct {
+        name: []const u8,
+        id: i64,
+    };
+
+    fn functionIdEntryLessThan(_: void, left: FunctionIdEntry, right: FunctionIdEntry) bool {
+        return left.id < right.id;
+    }
+
     fn uniqueUnionPayloadForValueType(self: *IrGenerator, target_type: Type, value_type: ?ir.ValueType) ?Type {
         const resolved = self.resolveAlias(target_type);
         if (resolved != .union_type or value_type == null) return null;
@@ -870,6 +884,53 @@ pub const IrGenerator = struct {
         };
     }
 
+    // Substitute type parameters in a call's declared return type, recursing
+    // into wrapper types (future/optional/array/result) so nested parameters
+    // such as the T in Future<T> resolve at the call site.
+    fn substituteCallReturnType(self: *IrGenerator, typ: Type, params: []const []const u8, args: []const Type) ?Type {
+        return switch (typ) {
+            .generic_param => |name| typeArgumentFor(params, args, name) orelse typ,
+            .user_type => |name| typeArgumentFor(params, args, name) orelse typ,
+            .future => |inner| blk: {
+                const substituted = self.substituteCallReturnType(inner.*, params, args) orelse break :blk null;
+                if (substituted.eql(inner.*)) break :blk typ;
+                const new_inner = self.allocator.create(Type) catch break :blk null;
+                new_inner.* = substituted;
+                self.allocated_result_types.append(self.allocator, new_inner) catch break :blk null;
+                break :blk Type{ .future = new_inner };
+            },
+            .optional => |inner| blk: {
+                const substituted = self.substituteCallReturnType(inner.*, params, args) orelse break :blk null;
+                if (substituted.eql(inner.*)) break :blk typ;
+                const new_inner = self.allocator.create(Type) catch break :blk null;
+                new_inner.* = substituted;
+                self.allocated_result_types.append(self.allocator, new_inner) catch break :blk null;
+                break :blk Type{ .optional = new_inner };
+            },
+            .array => |inner| blk: {
+                const substituted = self.substituteCallReturnType(inner.*, params, args) orelse break :blk null;
+                if (substituted.eql(inner.*)) break :blk typ;
+                const new_inner = self.allocator.create(Type) catch break :blk null;
+                new_inner.* = substituted;
+                self.allocated_result_types.append(self.allocator, new_inner) catch break :blk null;
+                break :blk Type{ .array = new_inner };
+            },
+            .result => |result_type| blk: {
+                const ok_sub = self.substituteCallReturnType(result_type.ok_type.*, params, args) orelse break :blk null;
+                const err_sub = self.substituteCallReturnType(result_type.err_type.*, params, args) orelse break :blk null;
+                if (ok_sub.eql(result_type.ok_type.*) and err_sub.eql(result_type.err_type.*)) break :blk typ;
+                const new_ok = self.allocator.create(Type) catch break :blk null;
+                new_ok.* = ok_sub;
+                self.allocated_result_types.append(self.allocator, new_ok) catch break :blk null;
+                const new_err = self.allocator.create(Type) catch break :blk null;
+                new_err.* = err_sub;
+                self.allocated_result_types.append(self.allocator, new_err) catch break :blk null;
+                break :blk Type{ .result = .{ .ok_type = new_ok, .err_type = new_err } };
+            },
+            else => typ,
+        };
+    }
+
     fn exprDeclaredType(self: *IrGenerator, expr: *const Expr) ?Type {
         return switch (expr.*) {
             .int_literal => .int,
@@ -878,19 +939,29 @@ pub const IrGenerator = struct {
             .bool_literal => .bool,
             .null_literal => .unknown,
             .variable => |name| self.variable_declared_types.get(name),
-            .fn_call => |call| if (self.function_return_types.get(self.functionTarget(call.name))) |return_type|
-                resolvedTopLevelType(
-                    return_type,
-                    self.function_type_params.get(self.functionTarget(call.name)) orelse &.{},
-                    call.type_args,
-                )
-            else
-                null,
+            .fn_call => |call| blk: {
+                // Call through a function-typed parameter (not an alias): the
+                // declared variable type carries the signature.
+                if (!self.variable_function_targets.contains(call.name)) {
+                    if (self.variable_declared_types.get(call.name)) |callee_type| {
+                        const resolved = self.resolveAlias(callee_type);
+                        if (resolved == .function) break :blk resolved.function.return_type.*;
+                    }
+                }
+                if (self.function_return_types.get(self.functionTarget(call.name))) |return_type| {
+                    break :blk self.substituteCallReturnType(
+                        return_type,
+                        self.function_type_params.get(self.functionTarget(call.name)) orelse &.{},
+                        call.type_args,
+                    );
+                }
+                break :blk null;
+            },
             .method_call => |call| blk: {
                 const instance = self.structInstanceFromExpr(call.receiver) orelse break :blk null;
                 const function_name = self.qualifiedMethodName(instance.name, call.method_name) catch break :blk null;
                 const return_type = self.function_return_types.get(function_name) orelse break :blk null;
-                break :blk resolvedTopLevelType(
+                break :blk self.substituteCallReturnType(
                     return_type,
                     self.function_type_params.get(function_name) orelse &.{},
                     instance.type_args,
@@ -1764,7 +1835,10 @@ pub const IrGenerator = struct {
                 if (self.captured_variable_targets.get(name)) |captured_name| {
                     try self.builder.emitWithString(.load_var, captured_name, 0, 0);
                 } else if (self.variable_function_targets.contains(name) or self.function_return_types.contains(name)) {
-                    try self.builder.emit(.load_const_int, 1, 0, 0);
+                    // Function reference: emit the target's runtime id (0 when the
+                    // function has none, e.g. nested closures or generic functions).
+                    const target_name = self.functionTarget(name);
+                    try self.builder.emit(.load_const_int, self.function_ids.get(target_name) orelse 0, 0, 0);
                 } else {
                     try self.builder.emitWithString(.load_var, name, 0, 0);
                 }
@@ -1922,6 +1996,73 @@ pub const IrGenerator = struct {
                             try self.emitPrintValueFromVariable(value_name, argument_type, false);
                             if (std.mem.eql(u8, call.name, "println")) try self.emitPrintText("\n");
                             try self.builder.emit(.load_null, 0, 0, 0);
+                            return;
+                        }
+                    }
+                }
+
+                // Call through a function-typed parameter: dispatch on the
+                // runtime function reference id to a direct call.
+                if (!self.variable_function_targets.contains(call.name)) {
+                    if (self.variable_declared_types.get(call.name)) |callee_type| {
+                        const resolved_callee = self.resolveAlias(callee_type);
+                        if (resolved_callee == .function) {
+                            const function_type = resolved_callee.function;
+                            const fn_ref_name = try self.nextTempName("fn_ref");
+                            const source_name = self.captured_variable_targets.get(call.name) orelse call.name;
+                            try self.builder.emitWithString(.load_var, source_name, 0, 0);
+                            try self.builder.emitWithString(.store_var, fn_ref_name, 0, 0);
+
+                            for (call.arguments, 0..) |arg, index| {
+                                const target_type = if (index < function_type.parameter_types.len)
+                                    function_type.parameter_types[index]
+                                else
+                                    null;
+                                const saved_expected_type = self.expected_value_type;
+                                self.expected_value_type = target_type;
+                                try self.genExpr(arg);
+                                self.expected_value_type = saved_expected_type;
+                                if (target_type) |typ| try self.emitTaggedWrap(typ, self.exprDeclaredType(arg), self.exprValueType(arg));
+                            }
+
+                            const argument_type: i64 = if (call.arguments.len > 0)
+                                ir.encodeValueType(self.exprValueType(call.arguments[0]))
+                            else
+                                0;
+
+                            // Collect candidates in id order for deterministic dispatch.
+                            // Only functions whose arity matches this call site can be
+                            // the runtime value (the type checker enforces signature
+                            // compatibility), and native backends require matching arity.
+                            var candidates = try std.ArrayList(FunctionIdEntry).initCapacity(self.allocator, self.function_ids.count());
+                            defer candidates.deinit(self.allocator);
+                            var id_iter = self.function_ids.iterator();
+                            while (id_iter.next()) |entry| {
+                                const param_types = self.function_parameter_types.get(entry.key_ptr.*) orelse continue;
+                                if (param_types.len != call.arguments.len) continue;
+                                try candidates.append(self.allocator, .{ .name = entry.key_ptr.*, .id = entry.value_ptr.* });
+                            }
+                            std.mem.sort(FunctionIdEntry, candidates.items, {}, functionIdEntryLessThan);
+
+                            var end_jumps = std.ArrayList(usize).initCapacity(self.allocator, 4) catch unreachable;
+                            defer end_jumps.deinit(self.allocator);
+                            for (candidates.items) |candidate| {
+                                try self.builder.emitWithString(.load_var, fn_ref_name, 0, 0);
+                                try self.builder.emit(.load_const_int, candidate.id, 0, 0);
+                                try self.builder.emit(.eq, 0, 0, ir.encodeBinaryTypes(.int, .int));
+                                const next_candidate = self.builder.position();
+                                try self.builder.emit(.jump_if_false, 0, 0, 0);
+                                try self.emitFunctionCall(candidate.name, @intCast(call.arguments.len), argument_type, &.{});
+                                try end_jumps.append(self.allocator, self.builder.position());
+                                try self.builder.emit(.jump, 0, 0, 0);
+                                self.builder.patchJump(next_candidate, self.builder.position());
+                            }
+                            // Unreachable for type-checked programs; discard the
+                            // arguments (call branches consume them) and produce null.
+                            for (call.arguments) |_| try self.builder.emit(.pop, 0, 0, 0);
+                            try self.builder.emit(.load_null, 0, 0, 0);
+                            const end_pos = self.builder.position();
+                            for (end_jumps.items) |jump_pos| self.builder.patchJump(jump_pos, end_pos);
                             return;
                         }
                     }
@@ -2403,6 +2544,14 @@ pub const IrGenerator = struct {
                             next_arm_jump = self.builder.position();
                             try self.builder.emit(.jump_if_false, 0, 0, 0);
                         },
+                        .result_pattern => |result_pattern| {
+                            try self.builder.emitWithString(.load_var, match_temp, 0, 0);
+                            try self.builder.emit(.result_is_err, 0, 0, 0);
+                            next_arm_jump = self.builder.position();
+                            // ok pattern: skip arm when is_err is true.
+                            // err pattern: skip arm when is_err is false.
+                            try self.builder.emit(if (result_pattern.is_ok) .jump_if_true else .jump_if_false, 0, 0, 0);
+                        },
                         .literal => |literal| {
                             try self.builder.emitWithString(.load_var, match_temp, 0, 0);
                             try self.genLiteralValue(literal);
@@ -2433,6 +2582,12 @@ pub const IrGenerator = struct {
                             if (match_value_type == .optional or match_value_type == .union_type) {
                                 try self.builder.emit(.optional_unwrap, 0, 0, 0);
                             }
+                            try self.builder.emitWithString(.store_var, name, 0, 0);
+                        }
+                    } else if (arm.pattern == .result_pattern) {
+                        if (arm.pattern.result_pattern.binding) |name| {
+                            try self.builder.emitWithString(.load_var, match_temp, 0, 0);
+                            try self.builder.emit(if (arm.pattern.result_pattern.is_ok) .result_unwrap_ok else .result_unwrap_err, 0, 0, 0);
                             try self.builder.emitWithString(.store_var, name, 0, 0);
                         }
                     }
@@ -2532,6 +2687,12 @@ pub const IrGenerator = struct {
                         break :blk Type{ .future = inner_type };
                     } else decl.return_type;
                     try self.function_return_types.put(decl.name, effective_return_type);
+                    // Non-generic top-level functions get runtime reference ids
+                    // so they can be passed as values and dispatched at call sites.
+                    if (decl.type_params.len == 0 and !self.function_ids.contains(decl.name)) {
+                        try self.function_ids.put(decl.name, self.next_function_id);
+                        self.next_function_id += 1;
+                    }
                     try self.registerParameterTypes(decl.name, decl.parameters);
                     try self.function_type_params.put(decl.name, decl.type_params);
                     try self.function_value_returns.put(decl.name, self.valueTypeForType(effective_return_type));

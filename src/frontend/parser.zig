@@ -255,12 +255,51 @@ pub const Parser = struct {
         return Stmt{ .expr_stmt = expr };
     }
 
+    // Parse a function type: fn(T1, T2) -> R, or fn(T1, T2) for unit return.
+    fn parseFunctionType(self: *Parser) error{ UnexpectedToken, OutOfMemory, InvalidCharacter, Overflow }!Type {
+        try self.expect(.fn_kw);
+        try self.expect(.lparen);
+
+        var parameter_types = try std.ArrayList(Type).initCapacity(self.allocator, 0);
+        errdefer parameter_types.deinit(self.allocator);
+        while (self.current.tag != .rparen) {
+            const param_type = try self.parseTypeAnnotation();
+            try parameter_types.append(self.allocator, param_type);
+            if (self.current.tag == .comma) {
+                self.advance();
+            } else if (self.current.tag != .rparen) {
+                self.error_reporter.reportTokenError(
+                    "error",
+                    "Expected ',' or ')' in function type parameter list",
+                    self.current,
+                );
+                return error.UnexpectedToken;
+            }
+        }
+        try self.expect(.rparen);
+
+        const return_type_ptr = try self.allocator.create(Type);
+        errdefer self.allocator.destroy(return_type_ptr);
+        if (self.current.tag == .arrow) {
+            self.advance();
+            return_type_ptr.* = try self.parseTypeAnnotation();
+        } else {
+            return_type_ptr.* = .unit;
+        }
+
+        return Type{ .function = .{
+            .parameter_types = try parameter_types.toOwnedSlice(self.allocator),
+            .return_type = return_type_ptr,
+        } };
+    }
+
     fn parseTypeAnnotation(self: *Parser) error{ UnexpectedToken, OutOfMemory, InvalidCharacter, Overflow }!Type {
         // Arrays are base types. Optional and union operators below wrap the
         // completed array type instead of being captured by its element.
         const type_tag = if (self.current.tag == .lbracket)
             try self.parseBasicType()
         else switch (self.current.tag) {
+            .fn_kw => try self.parseFunctionType(),
             .int_kw => blk: {
                 self.advance();
                 break :blk Type.int;
@@ -389,6 +428,7 @@ pub const Parser = struct {
         }
 
         return switch (self.current.tag) {
+            .fn_kw => try self.parseFunctionType(),
             .int_kw => blk: {
                 self.advance();
                 break :blk Type.int;
@@ -1805,6 +1845,35 @@ pub const Parser = struct {
             if (std.mem.eql(u8, text, "_")) {
                 self.advance();
                 return Expr.Pattern{ .wildcard = {} };
+            }
+
+            // Result patterns: ok(x), ok(_), ok(), err(e), err(_), err()
+            const is_ok_name = std.mem.eql(u8, text, "ok");
+            const is_err_name = std.mem.eql(u8, text, "err");
+            if (is_ok_name or is_err_name) {
+                const saved_index = self.lexer.index;
+                const saved_current = self.current;
+                self.advance();
+                if (self.current.tag == .lparen) {
+                    self.advance();
+                    var binding: ?[]const u8 = null;
+                    if (self.current.tag == .identifier) {
+                        const inner = self.source[self.current.loc.start..self.current.loc.end];
+                        if (!std.mem.eql(u8, inner, "_")) binding = inner;
+                        self.advance();
+                    }
+                    if (self.current.tag != .rparen) {
+                        self.error_reporter.reportTokenError("error", "Expected ')' after result pattern payload", self.current);
+                        return error.UnexpectedToken;
+                    }
+                    self.advance();
+                    return Expr.Pattern{ .result_pattern = .{ .is_ok = is_ok_name, .binding = binding } };
+                }
+                // Not followed by '(': treat as a plain variable pattern.
+                self.lexer.index = saved_index;
+                self.current = saved_current;
+                self.advance();
+                return Expr.Pattern{ .variable = text };
             }
 
             // Variable pattern: captures value

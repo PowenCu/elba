@@ -1,0 +1,9 @@
+fn double(value: int) -> int {
+    return value * 2;
+}
+
+fn apply(operation: fn(str) -> str, value: str) -> str {
+    return operation(value);
+}
+
+println(apply(double, "x"));

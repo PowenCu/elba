@@ -1,0 +1,9 @@
+fn f(result: Result<int, str>) -> int {
+    match (result) {
+        ok(v) => v,
+        ok(w) => w,
+        err(_) => 0,
+    }
+}
+
+println(f(ok(1)));

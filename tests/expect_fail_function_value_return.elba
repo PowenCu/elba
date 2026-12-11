@@ -1,0 +1,9 @@
+fn double(value: int) -> int {
+    return value * 2;
+}
+
+fn get_op() -> fn(int) -> int {
+    return double;
+}
+
+println(get_op()(21));

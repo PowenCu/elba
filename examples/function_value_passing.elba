@@ -1,0 +1,33 @@
+fn double(value: int) -> int {
+    return value * 2;
+}
+
+fn increment(value: int) -> int {
+    return value + 1;
+}
+
+fn apply(operation: fn(int) -> int, value: int) -> int {
+    return operation(value);
+}
+
+fn apply_twice(operation: fn(int) -> int, value: int) -> int {
+    return operation(operation(value));
+}
+
+println(apply(double, 21));
+println(apply(increment, 41));
+println(apply_twice(double, 5));
+println(apply_twice(increment, 10));
+
+let op = double;
+println(apply(op, 3));
+
+fn greet(name: str) -> str {
+    return str_concat("hello ", name);
+}
+
+fn shout(operation: fn(str) -> str, name: str) -> str {
+    return operation(name);
+}
+
+println(shout(greet, "elba"));

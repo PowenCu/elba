@@ -8,6 +8,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- 🧩 **Result Match Patterns**
+  - `ok(payload)` / `err(payload)` patterns bind or discard result payloads in `match`, with exhaustiveness requiring both sides or a catch-all
+- ⏳ **Async Generic Functions**
+  - `async fn` declarations may now use type parameters; calls return `Future<T>` with `T` substituted at the call site
+- 🔗 **Function-Value Passing**
+  - Top-level functions (and aliases to them) can be passed to parameters declared with function types such as `fn(int) -> int` and invoked through those parameters, across all backends
+
 - 🖨️ **Printable Tagged Values**
   - `print`/`println` now accept optional, union, `Result`, and `Future` values (including nested in arrays and structs) with identical output across the AST, IR, C, and LLVM backends; optionals print their payload or `null`, results print as `ok(payload)`/`err(payload)`, and futures print as `future(payload)`
 - 📦 **Release Checksums**
@@ -16,6 +23,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - `benchmark_examples.ps1 -Backends` measures AST, IR, C, and LLVM execution time per example and verifies output parity against the AST backend
 
 ### Fixed
+- 🐛 **AST Interpreter Generic Lookup**
+  - Generic function templates are now found through enclosing scopes, so generic-to-generic calls work in the AST interpreter
+- 🐛 **IR-Gen Generic Return Substitution**
+  - Type parameters inside wrapper return types (such as `Future<T>`) are now substituted at call sites instead of leaking unresolved parameter types
 - 🐛 **Async Early-Return Wrapping (AST Interpreter)**
   - Async functions returning via an explicit `return` statement now correctly wrap the result in a `Future` in the AST interpreter, matching the other backends
 

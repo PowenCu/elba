@@ -1,0 +1,37 @@
+fn parse_positive(value: int) -> Result<int, str> {
+    if (value < 0) {
+        return err("negative");
+    }
+    ok(value)
+}
+
+fn describe(result: Result<int, str>) -> str {
+    match (result) {
+        ok(v) => str_concat("ok:", int_to_str(v)),
+        err(e) => str_concat("err:", e),
+    }
+}
+
+println(describe(parse_positive(21)));
+println(describe(parse_positive(-3)));
+
+let direct: Result<int, str> = ok(5);
+println(match (direct) {
+    ok(_) => "has value",
+    err(_) => "has error",
+});
+
+let failed: Result<int, str> = err("nope");
+println(match (failed) {
+    ok() => "has value",
+    err() => "has error",
+});
+
+let nested: Result<Result<int, str>, str> = ok(ok(9));
+println(match (nested) {
+    ok(inner) => match (inner) {
+        ok(v) => int_to_str(v),
+        err(e) => e,
+    },
+    err(e) => e,
+});

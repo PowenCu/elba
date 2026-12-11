@@ -1,0 +1,13 @@
+fn apply(operation: fn(int) -> int, value: int) -> int {
+    return operation(value);
+}
+
+fn outer() -> int {
+    let base: int = 10;
+    fn add_base(value: int) -> int {
+        return value + base;
+    }
+    return apply(add_base, 5);
+}
+
+println(outer());
