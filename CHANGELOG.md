@@ -155,7 +155,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - Arrays store size metadata in first element
 
 - 📝 **New Examples**
-  - `examples/llvm_test_suite.elba` - Comprehensive test suite for LLVM features
+  - `examples/backends/llvm_test_suite.elba` - Comprehensive test suite for LLVM features
 
 ### Fixed
 

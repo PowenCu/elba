@@ -59,7 +59,7 @@ if ($startup.ExitCode -ne 0) {
 $failed = 0
 
 try {
-    $examples = Get-ChildItem -LiteralPath $examplesDir -Filter $Filter | Sort-Object Name
+    $examples = Get-ChildItem -LiteralPath $examplesDir -Filter $Filter -Recurse | Sort-Object Name
     if ($examples.Count -eq 0) {
         Write-Host "No example files found matching pattern $Filter in $examplesDir" -ForegroundColor Red
         exit 1

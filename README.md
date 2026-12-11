@@ -106,7 +106,7 @@ uses additional runtime DLLs, keep its `bin` directory on `PATH`.
 
 ```powershell
 # Run an example
-./zig-out/bin/elba examples/hello_world.elba
+./zig-out/bin/elba examples/basics/hello_world.elba
 
 # Start the REPL
 ./zig-out/bin/elba repl

@@ -62,7 +62,7 @@ IR Optimizer (ir_optimizer.zig)  [Optional]
 zig build
 
 # Run an example
-./zig-out/bin/elba examples/hello_world.elba
+./zig-out/bin/elba examples/basics/hello_world.elba
 
 # Run the REPL
 ./zig-out/bin/elba repl
@@ -138,7 +138,7 @@ freeing or garbage collection.
   allocator (arena-backed in the CLI/REPL), so memory lives as long as the
   execution environment.
 
-`examples/native_allocation_growth.elba` is the regression test for registry
+`examples/backends/native_allocation_growth.elba` is the regression test for registry
 growth under many allocations across all backends.
 
 ## Performance Considerations

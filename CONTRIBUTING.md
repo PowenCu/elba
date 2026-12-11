@@ -152,7 +152,7 @@ const defaultName: str = "Unknown";
 ./zig-out/bin/elba --compile --compile-c tests/test_loops.elba
 
 # Test LLVM backend
-./zig-out/bin/elba --compile --compile-llvm examples/llvm_demo.elba
+./zig-out/bin/elba --compile --compile-llvm examples/backends/llvm_demo.elba
 ```
 
 ### Writing Tests

@@ -95,7 +95,7 @@ jobs:
           $elbaExe = Join-Path $PWD "zig-out/bin/elba$exeSuffix"
           & $elbaExe --version
           if ($LASTEXITCODE -ne 0) { throw "elba --version failed" }
-          & $elbaExe --no-bindings examples/hello_world.elba
+          & $elbaExe --no-bindings examples/basics/hello_world.elba
           if ($LASTEXITCODE -ne 0) { throw "hello_world.elba failed" }
 
       - name: Package Windows archive
