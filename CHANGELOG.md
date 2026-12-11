@@ -7,6 +7,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.1] - 2026-12-11
+
+### Changed
+- 🔧 **LLVM 23 Toolchain**
+  - Updated the build to detect and link the newest installed LLVM (23 preferred, 22 still supported) instead of hardcoding version 22
+  - Windows runtime installation now copies the detected `libLLVM-<version>.dll` and aliases `zlib1.dll` as `libz-1.dll` for LLVM 23 imports
+
+### Fixed
+- 🐧 **Linux PIE Linking**
+  - LLVM objects are now emitted as position-independent code so they link into PIE executables (Ubuntu/Debian gcc default)
+- 🧮 **Generated C Finite Guards**
+  - Removed `fast-math` from the generated C optimization pragma; it allowed gcc to optimize away `isfinite()` checks, accepting non-finite float parsing/conversion on Linux
+- 🤖 **CI Reliability**
+  - Windows CI installs the MSYS2 `llvm-tools` package (ships `llvm-config.exe`) and resolves the MSYS2 location from the setup action output instead of a hardcoded path
+  - Added an automated release workflow that builds Windows/Linux binaries and publishes a GitHub Release with CHANGELOG notes on version tags
+
 ## [0.2.0] - 2026-12-10
 
 ### Added
