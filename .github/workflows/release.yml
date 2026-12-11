@@ -86,7 +86,7 @@ jobs:
           "ELBA_VERSION=$version" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
 
       - name: Build release binary
-        run: zig build -Doptimize=ReleaseSafe
+        run: zig build --release=safe
 
       - name: Smoke-test binary
         shell: pwsh
