@@ -140,6 +140,14 @@ pub const Value = union(enum) {
     };
 };
 
+/// Source span (byte offsets) for AST nodes. Populated by the parser;
+/// used by the typechecker for precise diagnostic ranges and by tools
+/// such as the language server. Zero span means "unknown".
+pub const Span = struct {
+    start: usize = 0,
+    end: usize = 0,
+};
+
 pub const Expr = union(enum) {
     int_literal: i64,
     float_literal: f64,
@@ -174,10 +182,12 @@ pub const Expr = union(enum) {
     pub const OptionalCoalesce = struct {
         optional: *Expr,
         fallback: *Expr,
+        span: Span = .{},
     };
 
     pub const For = struct {
         iterator: []const u8, // Variable name for iterator
+        span: Span = .{},
         iterable: *Expr, // Expression to iterate over (array or range)
         range_end: ?*Expr = null, // End expression for range loops (start..end)
         range_inclusive: bool = false, // true for start..=end, false for start..end
@@ -187,6 +197,7 @@ pub const Expr = union(enum) {
 
     pub const Match = struct {
         expr: *Expr, // Expression to match against
+        span: Span = .{},
         arms: []MatchArm, // Match arms
     };
 
@@ -222,12 +233,14 @@ pub const Expr = union(enum) {
 
     pub const FieldAssignment = struct {
         object: *Expr, // Object to assign to
+        span: Span = .{},
         field_name: []const u8, // Field name
         value: *Expr, // Value to assign
     };
 
     pub const ArrayAssignment = struct {
         array: *Expr, // Array to assign to
+        span: Span = .{},
         index: *Expr, // Index expression
         value: *Expr, // Value to assign
     };
@@ -241,10 +254,12 @@ pub const Expr = union(enum) {
         static_result: *?bool,
         resolved_type: *?Type,
         resolved_source_type: *?Type,
+        span: Span = .{},
     };
 
     pub const ArrayLiteral = struct {
         elements: []*Expr,
+        span: Span = .{},
         resolved_element_type: *?Type,
         resolved_array_type: *?Type,
     };
@@ -252,31 +267,37 @@ pub const Expr = union(enum) {
     pub const ArrayAccess = struct {
         array: *Expr,
         index: *Expr,
+        span: Span = .{},
     };
 
     pub const Binary = struct {
         left: *Expr,
         op: BinaryOp,
+        span: Span = .{},
         right: *Expr,
     };
 
     pub const Unary = struct {
         op: UnaryOp,
+        span: Span = .{},
         operand: *Expr,
     };
 
     pub const Assignment = struct {
         name: []const u8,
         value: *Expr,
+        span: Span = .{},
     };
 
     pub const Block = struct {
         statements: []Stmt,
+        span: Span = .{},
         return_expr: ?*Expr,
     };
 
     pub const If = struct {
         condition: *Expr,
+        span: Span = .{},
         then_block: *Expr,
         else_block: ?*Expr,
     };
@@ -284,18 +305,21 @@ pub const Expr = union(enum) {
     pub const While = struct {
         condition: *Expr,
         body: *Expr,
+        span: Span = .{},
     };
 
     pub const FnCall = struct {
         name: []const u8,
         type_args: []Type, // Type arguments for generic function calls
         arguments: []*Expr,
+        span: Span = .{},
     };
 
     pub const StructInit = struct {
         type_name: []const u8,
         type_args: []Type, // Type arguments for generic struct instantiation
         fields: []FieldInit,
+        span: Span = .{},
     };
 
     pub const FieldInit = struct {
@@ -306,10 +330,12 @@ pub const Expr = union(enum) {
     pub const FieldAccess = struct {
         object: *Expr,
         field_name: []const u8,
+        span: Span = .{},
     };
 
     pub const MethodCall = struct {
         receiver: *Expr, // The object on which the method is called
+        span: Span = .{},
         method_name: []const u8,
         arguments: []*Expr,
     };
@@ -361,23 +387,27 @@ pub const Stmt = union(enum) {
 
     pub const ImportStmt = struct {
         module_path: []const u8,
+        span: Span = .{},
         imports: ?[][]const u8, // null means import all, otherwise selective imports
     };
 
     pub const TypeAlias = struct {
         name: []const u8,
         target_type: Type,
+        span: Span = .{},
     };
 
     pub const VarDecl = struct {
         name: []const u8,
         type_annotation: ?Type,
+        span: Span = .{},
         value: *Expr,
     };
 
     pub const FnDecl = struct {
         name: []const u8,
         type_params: [][]const u8, // Generic type parameters like [T, U]
+        span: Span = .{},
         parameters: []Parameter,
         return_type: Type,
         body: *Expr,
@@ -387,11 +417,13 @@ pub const Stmt = union(enum) {
     pub const Parameter = struct {
         name: []const u8,
         typ: Type,
+        span: Span = .{},
     };
 
     pub const StructDecl = struct {
         name: []const u8,
         type_params: [][]const u8, // Generic type parameters
+        span: Span = .{},
         fields: []FieldDecl,
         methods: []MethodDecl,
     };
@@ -399,11 +431,13 @@ pub const Stmt = union(enum) {
     pub const FieldDecl = struct {
         name: []const u8,
         typ: Type,
+        span: Span = .{},
     };
 
     pub const MethodDecl = struct {
         name: []const u8,
         parameters: []Parameter, // First parameter should be 'self'
+        span: Span = .{},
         return_type: Type,
         body: *Expr,
     };

@@ -2,6 +2,7 @@ const std = @import("std");
 const Lexer = @import("lexer.zig").Lexer;
 const Token = @import("lexer.zig").Token;
 const Expr = @import("ast.zig").Expr;
+const Span = @import("ast.zig").Span;
 const Stmt = @import("ast.zig").Stmt;
 const Type = @import("ast.zig").Type;
 const Value = @import("ast.zig").Value;
@@ -27,6 +28,36 @@ pub const Parser = struct {
         };
         parser.current = lexer.next();
         return parser;
+    }
+
+    /// Span from `start` offset to the end of the current token.
+    fn spanToCurrent(self: *Parser, start: usize) Span {
+        return .{ .start = start, .end = self.current.loc.end };
+    }
+
+    /// Best-effort start offset of an expression from its span (0 if unset).
+    fn exprSpanStart(expr: *const Expr) usize {
+        return switch (expr.*) {
+            .binary => |b| b.span.start,
+            .unary => |u| u.span.start,
+            .fn_call => |c| c.span.start,
+            .method_call => |c| c.span.start,
+            .field_access => |f| f.span.start,
+            .array_access => |a| a.span.start,
+            .struct_init => |si| si.span.start,
+            .array_literal => |a| a.span.start,
+            .assignment => |a| a.span.start,
+            .field_assignment => |a| a.span.start,
+            .array_assignment => |a| a.span.start,
+            .if_expr => |i| i.span.start,
+            .while_expr => |w| w.span.start,
+            .for_expr => |f| f.span.start,
+            .match_expr => |m| m.span.start,
+            .block => |b| b.span.start,
+            .is_check => |c| c.span.start,
+            .optional_coalesce => |c| c.span.start,
+            else => 0,
+        };
     }
 
     fn advance(self: *Parser) void {
@@ -242,6 +273,7 @@ pub const Parser = struct {
                 return error.UnexpectedToken;
             }
             const name = self.source[self.current.loc.start..self.current.loc.end];
+            const name_loc = self.current.loc;
             self.advance();
 
             // Optional type annotation
@@ -257,10 +289,12 @@ pub const Parser = struct {
 
             try self.expect(.semicolon);
 
+            const decl_span = Span{ .start = decl_token.loc.start, .end = self.current.loc.end };
+            _ = name_loc;
             if (is_const) {
-                return Stmt{ .const_decl = .{ .name = name, .type_annotation = type_annotation, .value = value } };
+                return Stmt{ .const_decl = .{ .name = name, .type_annotation = type_annotation, .value = value, .span = decl_span } };
             } else {
-                return Stmt{ .let_decl = .{ .name = name, .type_annotation = type_annotation, .value = value } };
+                return Stmt{ .let_decl = .{ .name = name, .type_annotation = type_annotation, .value = value, .span = decl_span } };
             }
         }
 
@@ -676,6 +710,7 @@ pub const Parser = struct {
     }
 
     fn parseFnDecl(self: *Parser) error{ UnexpectedToken, OutOfMemory, InvalidCharacter, Overflow }!Stmt {
+        const decl_start = self.current.loc.start;
         const is_async = self.current.tag == .async_kw;
         if (is_async) self.advance();
         try self.expect(.fn_kw);
@@ -710,12 +745,13 @@ pub const Parser = struct {
                 return error.UnexpectedToken;
             }
             const param_name = self.source[self.current.loc.start..self.current.loc.end];
+            const param_loc = self.current.loc;
             self.advance();
 
             try self.expect(.colon);
             const param_type = try self.parseTypeAnnotation();
 
-            try parameters.append(self.allocator, .{ .name = param_name, .typ = param_type });
+            try parameters.append(self.allocator, .{ .name = param_name, .typ = param_type, .span = .{ .start = param_loc.start, .end = param_loc.end } });
 
             if (self.current.tag == .comma) {
                 self.advance();
@@ -750,10 +786,12 @@ pub const Parser = struct {
             .return_type = return_type,
             .body = body,
             .is_async = is_async,
+            .span = self.spanToCurrent(decl_start),
         } };
     }
 
     fn parseTypeAlias(self: *Parser) error{ UnexpectedToken, OutOfMemory, InvalidCharacter, Overflow }!Stmt {
+        const decl_start = self.current.loc.start;
         try self.expect(.type_kw);
 
         // Alias name
@@ -780,10 +818,12 @@ pub const Parser = struct {
         return Stmt{ .type_alias = .{
             .name = alias_name,
             .target_type = target_type,
+            .span = self.spanToCurrent(decl_start),
         } };
     }
 
     fn parseImport(self: *Parser) error{ UnexpectedToken, OutOfMemory, InvalidCharacter, Overflow }!Stmt {
+        const decl_start = self.current.loc.start;
         try self.expect(.take_kw);
 
         // Check if it's selective import: take { name1, name2 } from "file"
@@ -829,6 +869,7 @@ pub const Parser = struct {
             return Stmt{ .import_stmt = .{
                 .module_path = module_path,
                 .imports = try import_names.toOwnedSlice(self.allocator),
+                .span = self.spanToCurrent(decl_start),
             } };
         }
 
@@ -841,11 +882,13 @@ pub const Parser = struct {
             .import_stmt = .{
                 .module_path = module_path,
                 .imports = null, // null means import all
+                .span = self.spanToCurrent(decl_start),
             },
         };
     }
 
     fn parseStructDecl(self: *Parser) error{ UnexpectedToken, OutOfMemory, InvalidCharacter, Overflow }!Stmt {
+        const decl_start = self.current.loc.start;
         try self.expect(.struct_kw);
 
         // Struct name
@@ -885,6 +928,7 @@ pub const Parser = struct {
                     return error.UnexpectedToken;
                 }
                 const method_name = self.source[self.current.loc.start..self.current.loc.end];
+                const method_loc = self.current.loc;
                 self.advance();
 
                 // Parameters
@@ -902,6 +946,7 @@ pub const Parser = struct {
                         return error.UnexpectedToken;
                     }
                     const param_name = self.source[self.current.loc.start..self.current.loc.end];
+                    const param_loc = self.current.loc;
                     self.advance();
 
                     try self.expect(.colon);
@@ -909,7 +954,7 @@ pub const Parser = struct {
                     // Parse the type annotation
                     const param_type = try self.parseTypeAnnotation();
 
-                    try parameters.append(self.allocator, .{ .name = param_name, .typ = param_type });
+                    try parameters.append(self.allocator, .{ .name = param_name, .typ = param_type, .span = .{ .start = param_loc.start, .end = param_loc.end } });
 
                     if (self.current.tag == .comma) {
                         self.advance();
@@ -939,6 +984,7 @@ pub const Parser = struct {
                     .parameters = try parameters.toOwnedSlice(self.allocator),
                     .return_type = return_type,
                     .body = body,
+                    .span = .{ .start = method_loc.start, .end = self.current.loc.end },
                 });
 
                 // Semicolon after method is optional (for consistency with optional semicolons after blocks)
@@ -948,12 +994,13 @@ pub const Parser = struct {
             } else if (self.current.tag == .identifier) {
                 // Parse field
                 const field_name = self.source[self.current.loc.start..self.current.loc.end];
+                const field_loc = self.current.loc;
                 self.advance();
 
                 try self.expect(.colon);
                 const field_type = try self.parseTypeAnnotation();
 
-                try fields.append(self.allocator, .{ .name = field_name, .typ = field_type });
+                try fields.append(self.allocator, .{ .name = field_name, .typ = field_type, .span = .{ .start = field_loc.start, .end = field_loc.end } });
 
                 // Require semicolon after field
                 try self.expect(.semicolon);
@@ -978,6 +1025,7 @@ pub const Parser = struct {
             .type_params = type_params,
             .fields = try fields.toOwnedSlice(self.allocator),
             .methods = try methods.toOwnedSlice(self.allocator),
+            .span = self.spanToCurrent(decl_start),
         } };
     }
 
@@ -1022,17 +1070,20 @@ pub const Parser = struct {
                         .left = target_copy,
                         .op = compound_op.?,
                         .right = rhs,
+                        .span = self.spanToCurrent(exprSpanStart(target_copy)),
                     },
                 };
                 break :blk combined;
             } else rhs;
 
             const expr = try self.allocator.create(Expr);
+            const assign_span = self.spanToCurrent(exprSpanStart(left));
             expr.* = switch (left.*) {
                 .variable => |name| .{
                     .assignment = .{
                         .name = name,
                         .value = value,
+                        .span = assign_span,
                     },
                 },
                 .field_access => |access| .{
@@ -1040,6 +1091,7 @@ pub const Parser = struct {
                         .object = access.object,
                         .field_name = access.field_name,
                         .value = value,
+                        .span = assign_span,
                     },
                 },
                 .array_access => |access| .{
@@ -1047,6 +1099,7 @@ pub const Parser = struct {
                         .array = access.array,
                         .index = access.index,
                         .value = value,
+                        .span = assign_span,
                     },
                 },
                 else => {
@@ -1075,6 +1128,7 @@ pub const Parser = struct {
         expr.* = .{ .optional_coalesce = .{
             .optional = optional,
             .fallback = fallback,
+            .span = self.spanToCurrent(exprSpanStart(optional)),
         } };
         return expr;
     }
@@ -1095,6 +1149,7 @@ pub const Parser = struct {
                     .left = new_left,
                     .op = .logical_or,
                     .right = right,
+                    .span = self.spanToCurrent(exprSpanStart(new_left)),
                 },
             };
             left = expr;
@@ -1119,6 +1174,7 @@ pub const Parser = struct {
                     .left = new_left,
                     .op = .logical_and,
                     .right = right,
+                    .span = self.spanToCurrent(exprSpanStart(new_left)),
                 },
             };
             left = expr;
@@ -1148,6 +1204,7 @@ pub const Parser = struct {
                     .left = new_left,
                     .op = op,
                     .right = right,
+                    .span = self.spanToCurrent(exprSpanStart(new_left)),
                 },
             };
             left = expr;
@@ -1174,6 +1231,7 @@ pub const Parser = struct {
                     .left = new_left,
                     .op = .bit_or,
                     .right = right,
+                    .span = self.spanToCurrent(exprSpanStart(new_left)),
                 },
             };
             left = expr;
@@ -1198,6 +1256,7 @@ pub const Parser = struct {
                     .left = new_left,
                     .op = .bit_xor,
                     .right = right,
+                    .span = self.spanToCurrent(exprSpanStart(new_left)),
                 },
             };
             left = expr;
@@ -1222,6 +1281,7 @@ pub const Parser = struct {
                     .left = new_left,
                     .op = .bit_and,
                     .right = right,
+                    .span = self.spanToCurrent(exprSpanStart(new_left)),
                 },
             };
             left = expr;
@@ -1265,6 +1325,7 @@ pub const Parser = struct {
                         .static_result = static_result,
                         .resolved_type = resolved_type,
                         .resolved_source_type = resolved_source_type,
+                        .span = self.spanToCurrent(exprSpanStart(new_left)),
                     },
                 };
                 left = expr;
@@ -1289,6 +1350,7 @@ pub const Parser = struct {
                     .left = new_left,
                     .op = op,
                     .right = right,
+                    .span = self.spanToCurrent(exprSpanStart(new_left)),
                 },
             };
             left = expr;
@@ -1318,6 +1380,7 @@ pub const Parser = struct {
                     .left = new_left,
                     .op = op,
                     .right = right,
+                    .span = self.spanToCurrent(exprSpanStart(new_left)),
                 },
             };
             left = expr;
@@ -1348,6 +1411,7 @@ pub const Parser = struct {
                     .left = new_left,
                     .op = op,
                     .right = right,
+                    .span = self.spanToCurrent(exprSpanStart(new_left)),
                 },
             };
             left = expr;
@@ -1377,6 +1441,7 @@ pub const Parser = struct {
                     .left = new_left,
                     .op = op,
                     .right = right,
+                    .span = self.spanToCurrent(exprSpanStart(new_left)),
                 },
             };
             left = expr;
@@ -1400,6 +1465,7 @@ pub const Parser = struct {
                     .left = new_left,
                     .op = .pow,
                     .right = right,
+                    .span = self.spanToCurrent(exprSpanStart(new_left)),
                 },
             };
             return expr;
@@ -1411,14 +1477,17 @@ pub const Parser = struct {
     // Unary operators (!, -)
     fn parseUnary(self: *Parser) error{ UnexpectedToken, OutOfMemory, InvalidCharacter, Overflow }!*Expr {
         if (self.current.tag == .await_kw) {
+            const start = self.current.loc.start;
             self.advance();
             const operand = try self.parseUnary();
             const expr = try self.allocator.create(Expr);
             expr.* = .{ .await_expr = operand };
+            _ = start;
             return expr;
         }
 
         if (self.current.tag == .bang) {
+            const start = self.current.loc.start;
             self.advance();
             const operand = try self.parseUnary();
             const expr = try self.allocator.create(Expr);
@@ -1426,12 +1495,14 @@ pub const Parser = struct {
                 .unary = .{
                     .op = .logical_not,
                     .operand = operand,
+                    .span = self.spanToCurrent(start),
                 },
             };
             return expr;
         }
 
         if (self.current.tag == .minus) {
+            const start = self.current.loc.start;
             self.advance();
             const operand = try self.parseUnary();
             const expr = try self.allocator.create(Expr);
@@ -1439,12 +1510,14 @@ pub const Parser = struct {
                 .unary = .{
                     .op = .negate,
                     .operand = operand,
+                    .span = self.spanToCurrent(start),
                 },
             };
             return expr;
         }
 
         if (self.current.tag == .tilde) {
+            const start = self.current.loc.start;
             self.advance();
             const operand = try self.parseUnary();
             const expr = try self.allocator.create(Expr);
@@ -1452,6 +1525,7 @@ pub const Parser = struct {
                 .unary = .{
                     .op = .bit_not,
                     .operand = operand,
+                    .span = self.spanToCurrent(start),
                 },
             };
             return expr;
@@ -1476,6 +1550,7 @@ pub const Parser = struct {
                     return error.UnexpectedToken;
                 }
                 const name = self.source[self.current.loc.start..self.current.loc.end];
+                const name_loc = self.current.loc;
                 self.advance();
 
                 // Check if it's a method call (has parentheses)
@@ -1508,6 +1583,7 @@ pub const Parser = struct {
                         .receiver = expr,
                         .method_name = name,
                         .arguments = try arguments.toOwnedSlice(self.allocator),
+                        .span = .{ .start = name_loc.start, .end = self.current.loc.end },
                     } };
                     expr = method_call_expr;
                 } else {
@@ -1516,11 +1592,13 @@ pub const Parser = struct {
                     field_access_expr.* = .{ .field_access = .{
                         .object = expr,
                         .field_name = name,
+                        .span = .{ .start = name_loc.start, .end = name_loc.end },
                     } };
                     expr = field_access_expr;
                 }
             } else if (self.current.tag == .lbracket) {
                 // Array indexing: arr[index]
+                const bracket_start = self.current.loc.start;
                 self.advance(); // consume '['
 
                 const index = try self.parseExpr();
@@ -1531,6 +1609,7 @@ pub const Parser = struct {
                 access_expr.* = .{ .array_access = .{
                     .array = expr,
                     .index = index,
+                    .span = self.spanToCurrent(bracket_start),
                 } };
                 expr = access_expr;
             } else if (self.current.tag == .bang) {
@@ -1659,6 +1738,7 @@ pub const Parser = struct {
             },
             .identifier => {
                 const name = self.source[self.current.loc.start..self.current.loc.end];
+                const name_loc = self.current.loc;
                 self.advance();
 
                 // Parse optional type arguments <T, U>
@@ -1706,6 +1786,7 @@ pub const Parser = struct {
                         .type_name = name,
                         .type_args = type_args,
                         .fields = try field_inits.toOwnedSlice(self.allocator),
+                        .span = .{ .start = name_loc.start, .end = self.current.loc.end },
                     } };
                     return expr;
                 }
@@ -1760,6 +1841,7 @@ pub const Parser = struct {
                             .name = name,
                             .type_args = type_args,
                             .arguments = owned_arguments,
+                            .span = .{ .start = name_loc.start, .end = self.current.loc.end },
                         } };
                     }
                     return expr;
@@ -1781,6 +1863,7 @@ pub const Parser = struct {
             },
             .lbracket => {
                 // Parse array literal: [1, 2, 3]
+                const bracket_loc = self.current.loc;
                 self.advance(); // consume '['
 
                 var elements = try std.ArrayList(*Expr).initCapacity(self.allocator, 0);
@@ -1813,6 +1896,7 @@ pub const Parser = struct {
                     .elements = try elements.toOwnedSlice(self.allocator),
                     .resolved_element_type = resolved_element_type,
                     .resolved_array_type = resolved_array_type,
+                    .span = .{ .start = bracket_loc.start, .end = self.current.loc.end },
                 } };
                 return expr;
             },
@@ -1838,6 +1922,7 @@ pub const Parser = struct {
     }
 
     fn parseBlock(self: *Parser) error{ UnexpectedToken, OutOfMemory, InvalidCharacter, Overflow }!*Expr {
+        const start = self.current.loc.start;
         try self.expect(.lbrace);
 
         var statements = try std.ArrayList(Stmt).initCapacity(self.allocator, 0);
@@ -1881,12 +1966,14 @@ pub const Parser = struct {
             .block = .{
                 .statements = try statements.toOwnedSlice(self.allocator),
                 .return_expr = return_expr,
+                .span = self.spanToCurrent(start),
             },
         };
         return expr;
     }
 
     fn parseIf(self: *Parser) error{ UnexpectedToken, OutOfMemory, InvalidCharacter, Overflow }!*Expr {
+        const start = self.current.loc.start;
         try self.expect(.if_kw);
         try self.expect(.lparen);
         const condition = try self.parseExpr();
@@ -1910,12 +1997,14 @@ pub const Parser = struct {
                 .condition = condition,
                 .then_block = then_block,
                 .else_block = else_block,
+                .span = self.spanToCurrent(start),
             },
         };
         return expr;
     }
 
     fn parseWhile(self: *Parser) error{ UnexpectedToken, OutOfMemory, InvalidCharacter, Overflow }!*Expr {
+        const start = self.current.loc.start;
         try self.expect(.while_kw);
         try self.expect(.lparen);
         const condition = try self.parseExpr();
@@ -1928,12 +2017,14 @@ pub const Parser = struct {
             .while_expr = .{
                 .condition = condition,
                 .body = body,
+                .span = self.spanToCurrent(start),
             },
         };
         return expr;
     }
 
     fn parseFor(self: *Parser) error{ UnexpectedToken, OutOfMemory, InvalidCharacter, Overflow }!*Expr {
+        const start = self.current.loc.start;
         try self.expect(.for_kw);
 
         // Expect opening parenthesis
@@ -1989,12 +2080,14 @@ pub const Parser = struct {
                 .range_inclusive = range_inclusive,
                 .body = body,
                 .is_range = is_range,
+                .span = self.spanToCurrent(start),
             },
         };
         return expr;
     }
 
     fn parseMatch(self: *Parser) error{ UnexpectedToken, OutOfMemory, InvalidCharacter, Overflow }!*Expr {
+        const start = self.current.loc.start;
         try self.expect(.match_kw);
 
         // Expect opening parenthesis
@@ -2049,6 +2142,7 @@ pub const Parser = struct {
             .match_expr = .{
                 .expr = match_expr_ptr,
                 .arms = try arms.toOwnedSlice(self.allocator),
+                .span = self.spanToCurrent(start),
             },
         };
         return expr;

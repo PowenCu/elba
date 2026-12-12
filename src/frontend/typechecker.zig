@@ -8,19 +8,52 @@ pub var suppress_diagnostics: bool = false;
 /// Optional sink for formatted diagnostic messages. When set, every
 /// diagnostic is also delivered here (in addition to printing, unless
 /// suppressed). Used by the language server to collect precise messages.
-pub var diagnostic_sink: ?*const fn (message: []const u8) void = null;
+/// The span is the source range of the offending expression/statement
+/// when known (zero span = unknown).
+pub var diagnostic_sink: ?*const fn (message: []const u8, span: Span) void = null;
 
 fn diagPrint(comptime fmt: []const u8, args: anytype) void {
+    diagPrintSpan(fmt, args, .{});
+}
+
+/// Source span of an expression node (zero span when unknown, e.g. for
+/// literals and variables which carry no span field).
+fn exprSpan(expr: *const Expr) Span {
+    return switch (expr.*) {
+        .binary => |b| b.span,
+        .unary => |u| u.span,
+        .fn_call => |c| c.span,
+        .method_call => |c| c.span,
+        .field_access => |f| f.span,
+        .array_access => |a| a.span,
+        .struct_init => |si| si.span,
+        .array_literal => |a| a.span,
+        .assignment => |a| a.span,
+        .field_assignment => |a| a.span,
+        .array_assignment => |a| a.span,
+        .if_expr => |i| i.span,
+        .while_expr => |w| w.span,
+        .for_expr => |f| f.span,
+        .match_expr => |m| m.span,
+        .block => |b| b.span,
+        .is_check => |c| c.span,
+        .optional_coalesce => |c| c.span,
+        else => .{},
+    };
+}
+
+fn diagPrintSpan(comptime fmt: []const u8, args: anytype, span: Span) void {
     if (diagnostic_sink) |sink| {
         var buf: [1024]u8 = undefined;
         const msg = std.fmt.bufPrint(&buf, fmt, args) catch fmt;
-        sink(msg);
+        sink(msg, span);
     }
     if (suppress_diagnostics) return;
     std.debug.print(fmt, args);
 }
 
 const Expr = @import("ast.zig").Expr;
+const Span = @import("ast.zig").Span;
 const Stmt = @import("ast.zig").Stmt;
 const Type = @import("ast.zig").Type;
 const Parameter = @import("ast.zig").Stmt.Parameter;
@@ -874,7 +907,7 @@ fn checkVarDecl(name: []const u8, value: *const Expr, type_annotation: ?Type, mu
         }
         var buf1: [256]u8 = undefined;
         var buf2: [256]u8 = undefined;
-        diagPrint("Type error: Variable '{s}' declared as '{s}' but initialized with '{s}'\n", .{ name, typeToString(resolved_type, &buf1), typeToString(value_type, &buf2) });
+        diagPrintSpan("Type error: Variable '{s}' declared as '{s}' but initialized with '{s}'\n", .{ name, typeToString(resolved_type, &buf1), typeToString(value_type, &buf2) }, exprSpan(value));
         return error.TypeError;
     } else {
         // No type annotation, use inferred type
@@ -1020,7 +1053,7 @@ pub fn checkStmt(stmt: *const Stmt, env: *TypeEnvironment) error{ TypeError, Und
             if (!isTypeCompatible(body_type, resolved_return_type) and !expressionAlwaysReturns(decl.body)) {
                 var buf1: [256]u8 = undefined;
                 var buf2: [256]u8 = undefined;
-                diagPrint("Type error: Function '{s}' declared to return '{s}' but body returns '{s}'\n", .{ decl.name, typeToString(resolved_return_type, &buf1), typeToString(body_type, &buf2) });
+                diagPrintSpan("Type error: Function '{s}' declared to return '{s}' but body returns '{s}'\n", .{ decl.name, typeToString(resolved_return_type, &buf1), typeToString(body_type, &buf2) }, decl.span);
                 return error.TypeError;
             }
         },
@@ -1104,7 +1137,7 @@ pub fn checkStmt(stmt: *const Stmt, env: *TypeEnvironment) error{ TypeError, Und
                 if (!isTypeCompatible(body_type, method.return_type) and !expressionAlwaysReturns(method.body)) {
                     var buf1: [256]u8 = undefined;
                     var buf2: [256]u8 = undefined;
-                    diagPrint("Type error: Method '{s}' declared to return '{s}' but body returns '{s}'\n", .{ method.name, typeToString(method.return_type, &buf1), typeToString(body_type, &buf2) });
+                    diagPrintSpan("Type error: Method '{s}' declared to return '{s}' but body returns '{s}'\n", .{ method.name, typeToString(method.return_type, &buf1), typeToString(body_type, &buf2) }, method.span);
                     return error.TypeError;
                 }
 
@@ -1169,12 +1202,12 @@ fn assignmentRootName(expr: *const Expr) ?[]const u8 {
 
 fn requireMutableTarget(expr: *const Expr, env: *TypeEnvironment) !void {
     const name = assignmentRootName(expr) orelse {
-        diagPrint("Type error: Assignment target is not backed by a variable\n", .{});
+        diagPrintSpan("Type error: Assignment target is not backed by a variable\n", .{}, exprSpan(expr));
         return error.TypeError;
     };
     const variable = env.get(name) orelse return error.UndefinedVariable;
     if (!variable.mutable) {
-        diagPrint("Type error: Cannot mutate const variable '{s}'\n", .{name});
+        diagPrintSpan("Type error: Cannot mutate const variable '{s}'\n", .{name}, exprSpan(expr));
         return error.TypeError;
     }
 }
@@ -1534,7 +1567,7 @@ pub fn inferExpr(expr: *const Expr, env: *TypeEnvironment) error{ TypeError, Und
                     .top_level = signature.is_top_level,
                 } };
             }
-            diagPrint("Type error: Undefined variable '{s}'\n", .{name});
+            diagPrintSpan("Type error: Undefined variable '{s}'\n", .{name}, exprSpan(expr));
             return error.UndefinedVariable;
         },
         .unary => |un| {
