@@ -1,0 +1,3 @@
+// read_file on a nonexistent path is a runtime error.
+const content: str = read_file("elba_definitely_missing_file_12345.txt");
+println(content);

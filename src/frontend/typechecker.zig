@@ -1072,8 +1072,10 @@ pub fn checkStmt(stmt: *const Stmt, env: *TypeEnvironment) error{ TypeError, Und
                 method_env.loop_depth = 0;
                 method_env.expected_return_type = method.return_type;
 
-                for (method.parameters) |param| {
-                    try method_env.set(param.name, .{ .typ = param.typ, .mutable = false });
+                for (method.parameters, 0..) |param, param_index| {
+                    // `self` is mutable so methods can assign to its fields;
+                    // other parameters are immutable like function params.
+                    try method_env.set(param.name, .{ .typ = param.typ, .mutable = param_index == 0 });
                 }
 
                 const body_type = try inferExprWithExpected(method.body, method.return_type, &method_env);
@@ -2904,5 +2906,55 @@ pub fn registerBuiltins(env: *TypeEnvironment) !void {
         param_types[1] = .int;
         try env.allocated_slices.append(allocator, param_types);
         try env.setFn("str_char_at", .{ .param_types = param_types, .return_type = .string });
+    }
+
+    // str_byte_at(s: str, index: int) -> int
+    {
+        var param_types = try allocator.alloc(Type, 2);
+        param_types[0] = .string;
+        param_types[1] = .int;
+        try env.allocated_slices.append(allocator, param_types);
+        try env.setFn("str_byte_at", .{ .param_types = param_types, .return_type = .int });
+    }
+
+    // str_from_byte(b: int) -> str
+    {
+        var param_types = try allocator.alloc(Type, 1);
+        param_types[0] = .int;
+        try env.allocated_slices.append(allocator, param_types);
+        try env.setFn("str_from_byte", .{ .param_types = param_types, .return_type = .string });
+    }
+
+    // read_file(path: str) -> str
+    {
+        var param_types = try allocator.alloc(Type, 1);
+        param_types[0] = .string;
+        try env.allocated_slices.append(allocator, param_types);
+        try env.setFn("read_file", .{ .param_types = param_types, .return_type = .string });
+    }
+
+    // write_file(path: str, content: str) -> unit
+    {
+        var param_types = try allocator.alloc(Type, 2);
+        param_types[0] = .string;
+        param_types[1] = .string;
+        try env.allocated_slices.append(allocator, param_types);
+        try env.setFn("write_file", .{ .param_types = param_types, .return_type = .unit });
+    }
+
+    // file_exists(path: str) -> bool
+    {
+        var param_types = try allocator.alloc(Type, 1);
+        param_types[0] = .string;
+        try env.allocated_slices.append(allocator, param_types);
+        try env.setFn("file_exists", .{ .param_types = param_types, .return_type = .bool });
+    }
+
+    // run_command(command: str) -> int
+    {
+        var param_types = try allocator.alloc(Type, 1);
+        param_types[0] = .string;
+        try env.allocated_slices.append(allocator, param_types);
+        try env.setFn("run_command", .{ .param_types = param_types, .return_type = .int });
     }
 }

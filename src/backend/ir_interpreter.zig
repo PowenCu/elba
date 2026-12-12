@@ -2,6 +2,7 @@ const std = @import("std");
 const ir = @import("ir.zig");
 const checked_int = @import("checked_int.zig");
 const program_args = @import("program_args.zig");
+const host_io = @import("host_io.zig");
 const Instruction = ir.Instruction;
 const Program = ir.Program;
 const Opcode = ir.Opcode;
@@ -110,6 +111,10 @@ pub const Interpreter = struct {
         get_args,
         exit,
         assert,
+        read_file,
+        write_file,
+        file_exists,
+        run_command,
 
         fn fromName(name: []const u8) ?AdditionalBuiltin {
             const enum_info = @typeInfo(AdditionalBuiltin).@"enum";
@@ -515,6 +520,28 @@ pub const Interpreter = struct {
                 }
                 break :blk .{ .null_value = {} };
             },
+            .read_file => blk: {
+                try expectArgumentCount(arguments, 1);
+                if (arguments[0] != .string) return error.TypeError;
+                const contents = host_io.readFile(self.allocator, arguments[0].string) catch return error.IndexOutOfBounds;
+                break :blk try self.trackString(contents);
+            },
+            .write_file => blk: {
+                try expectArgumentCount(arguments, 2);
+                if (arguments[0] != .string or arguments[1] != .string) return error.TypeError;
+                host_io.writeFile(arguments[0].string, arguments[1].string) catch return error.IndexOutOfBounds;
+                break :blk .{ .null_value = {} };
+            },
+            .file_exists => blk: {
+                try expectArgumentCount(arguments, 1);
+                if (arguments[0] != .string) return error.TypeError;
+                break :blk .{ .bool = host_io.fileExists(arguments[0].string) };
+            },
+            .run_command => blk: {
+                try expectArgumentCount(arguments, 1);
+                if (arguments[0] != .string) return error.TypeError;
+                break :blk .{ .int = host_io.runCommand(self.allocator, arguments[0].string) };
+            },
         };
 
         try self.stack.append(self.allocator, result);
@@ -727,6 +754,26 @@ pub const Interpreter = struct {
                     const index = index_value.int;
                     if (index < 0 or index >= str.len) return error.IndexOutOfBounds;
                     try self.stack.append(self.allocator, Value{ .string = str[@intCast(index)..][0..1] });
+                    if (self.verbose) std.debug.print("\n", .{});
+                },
+                .string_byte_get => {
+                    const index_value = self.stack.pop() orelse return error.StackUnderflow;
+                    const string_value = self.stack.pop() orelse return error.StackUnderflow;
+                    if (string_value != .string or index_value != .int) return error.TypeError;
+                    const str = string_value.string;
+                    const index = index_value.int;
+                    if (index < 0 or index >= str.len) return error.IndexOutOfBounds;
+                    try self.stack.append(self.allocator, Value{ .int = str[@intCast(index)] });
+                    if (self.verbose) std.debug.print("\n", .{});
+                },
+                .byte_to_string => {
+                    const byte_value = self.stack.pop() orelse return error.StackUnderflow;
+                    if (byte_value != .int) return error.TypeError;
+                    const byte = byte_value.int;
+                    if (byte < 0 or byte > 255) return error.InvalidArguments;
+                    const result = try self.allocator.alloc(u8, 1);
+                    result[0] = @intCast(byte);
+                    try self.stack.append(self.allocator, try self.trackString(result));
                     if (self.verbose) std.debug.print("\n", .{});
                 },
                 .jump => {

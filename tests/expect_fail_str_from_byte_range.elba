@@ -1,0 +1,2 @@
+// str_from_byte rejects values outside 0-255.
+println(str_from_byte(256));

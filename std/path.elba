@@ -1,0 +1,96 @@
+// Standard Path Library for Elba
+// Pure string manipulation of paths. Both '/' and '\' are treated as
+// separators, so the helpers work for POSIX and Windows style paths.
+
+fn is_sep(c: str) -> bool {
+    return c == "/" || c == "\\";
+}
+
+// Index of the last separator in the path, or -1 when there is none.
+fn last_sep_index(p: str) -> int {
+    let i: int = str_len(p) - 1;
+    while (i >= 0) {
+        if (is_sep(p[i])) {
+            return i;
+        }
+        i -= 1;
+    }
+    return 0 - 1;
+}
+
+// Final component of the path ("a/b/c.txt" -> "c.txt", "c.txt" -> "c.txt").
+fn basename(p: str) -> str {
+    const idx: int = last_sep_index(p);
+    if (idx < 0) {
+        return p;
+    }
+    return str_substring(p, idx + 1, str_len(p));
+}
+
+// Everything before the final component ("a/b/c.txt" -> "a/b").
+// Returns "" when the path has no separator.
+fn dirname(p: str) -> str {
+    const idx: int = last_sep_index(p);
+    if (idx < 0) {
+        return "";
+    }
+    if (idx == 0) {
+        return str_substring(p, 0, 1);
+    }
+    return str_substring(p, 0, idx);
+}
+
+// File extension including the dot ("a/b/c.txt" -> ".txt"), or "" when
+// the final component has no dot (a leading dot does not count).
+fn extension(p: str) -> str {
+    const base: str = basename(p);
+    let i: int = str_len(base) - 1;
+    while (i > 0) {
+        if (base[i] == ".") {
+            return str_substring(base, i, str_len(base));
+        }
+        i -= 1;
+    }
+    return "";
+}
+
+// Path without its extension ("a/b/c.txt" -> "a/b/c").
+fn stem(p: str) -> str {
+    const ext: str = extension(p);
+    if (str_len(ext) == 0) {
+        return p;
+    }
+    return str_substring(p, 0, str_len(p) - str_len(ext));
+}
+
+// Join two path parts with a single separator. An absolute second part
+// (starting with a separator) replaces the first.
+fn join_path(a: str, b: str) -> str {
+    if (str_len(a) == 0) {
+        return b;
+    }
+    if (str_len(b) == 0) {
+        return a;
+    }
+    if (is_sep(b[0])) {
+        return b;
+    }
+    if (is_sep(a[str_len(a) - 1])) {
+        return str_concat(a, b);
+    }
+    return str_concat(str_concat(a, "/"), b);
+}
+
+// True for "/abs/path", "\abs\path", and Windows drive paths ("C:\...").
+fn is_absolute(p: str) -> bool {
+    if (str_len(p) == 0) {
+        return false;
+    }
+    if (is_sep(p[0])) {
+        return true;
+    }
+    if (str_len(p) >= 3 && p[1] == ":" && is_sep(p[2])) {
+        return true;
+    }
+    return false;
+}

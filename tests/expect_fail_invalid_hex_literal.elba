@@ -1,0 +1,2 @@
+// 0x with no digits is invalid.
+println(int_to_str(0x));

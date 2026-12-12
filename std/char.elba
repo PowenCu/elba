@@ -1,0 +1,88 @@
+// Standard Character Library for Elba
+// ASCII character classification and conversion, built on byte values.
+// Each function inspects the first byte of its input; empty strings
+// classify as false (and convert to themselves).
+
+fn char_byte(c: str) -> int {
+    if (str_len(c) == 0) {
+        return 0 - 1;
+    }
+    return str_byte_at(c, 0);
+}
+
+fn is_digit(c: str) -> bool {
+    const b: int = char_byte(c);
+    return b >= 48 && b <= 57;
+}
+
+fn is_upper(c: str) -> bool {
+    const b: int = char_byte(c);
+    return b >= 65 && b <= 90;
+}
+
+fn is_lower(c: str) -> bool {
+    const b: int = char_byte(c);
+    return b >= 97 && b <= 122;
+}
+
+fn is_alpha(c: str) -> bool {
+    return is_upper(c) || is_lower(c);
+}
+
+fn is_alnum(c: str) -> bool {
+    return is_alpha(c) || is_digit(c);
+}
+
+fn is_space(c: str) -> bool {
+    const b: int = char_byte(c);
+    return b == 32 || b == 9 || b == 10 || b == 13;
+}
+
+fn is_hex_digit(c: str) -> bool {
+    const b: int = char_byte(c);
+    return (b >= 48 && b <= 57) || (b >= 65 && b <= 70) || (b >= 97 && b <= 102);
+}
+
+fn to_upper(c: str) -> str {
+    const b: int = char_byte(c);
+    if (b >= 97 && b <= 122) {
+        return str_from_byte(b - 32);
+    }
+    return c;
+}
+
+fn to_lower(c: str) -> str {
+    const b: int = char_byte(c);
+    if (b >= 65 && b <= 90) {
+        return str_from_byte(b + 32);
+    }
+    return c;
+}
+
+// Numeric value of a digit character: '0'-'9' -> 0-9, 'a'-'f'/'A'-'F' -> 10-15.
+// Returns -1 for non-hex-digit input.
+fn digit_value(c: str) -> int {
+    const b: int = char_byte(c);
+    if (b >= 48 && b <= 57) {
+        return b - 48;
+    }
+    if (b >= 65 && b <= 70) {
+        return b - 55;
+    }
+    if (b >= 97 && b <= 102) {
+        return b - 87;
+    }
+    return 0 - 1;
+}
+
+// Character for a digit value 0-15 (lowercase for 10-15).
+// Returns "" for out-of-range values.
+fn from_digit(value: int) -> str {
+    if (value >= 0 && value <= 9) {
+        return str_from_byte(48 + value);
+    }
+    if (value >= 10 && value <= 15) {
+        return str_from_byte(87 + value);
+    }
+    return "";
+}

@@ -5,6 +5,7 @@ const Value = @import("../frontend/ast.zig").Value;
 const Type = @import("../frontend/ast.zig").Type;
 const checked_int = @import("checked_int.zig");
 const program_args = @import("program_args.zig");
+const host_io = @import("host_io.zig");
 
 // Builtin function signature
 pub const BuiltinFn = *const fn (allocator: std.mem.Allocator, args: []Value) error{ UndefinedVariable, OutOfMemory, EarlyReturn, BreakLoop, ContinueLoop, TypeError, IndexOutOfBounds, InvalidArguments, ExitProgram, AssertionFailed }!Value;
@@ -404,6 +405,21 @@ pub fn evalExpr(expr: *const Expr, env: *Environment) error{ UndefinedVariable, 
             return try evalExpr(coalesce.fallback, env);
         },
         .binary => |bin| {
+            // Logical operators short-circuit: the right operand is only
+            // evaluated when the left does not decide the result.
+            if (bin.op == .logical_and) {
+                const left = try evalExpr(bin.left, env);
+                if (!left.bool) return Value{ .bool = false };
+                const right = try evalExpr(bin.right, env);
+                return Value{ .bool = right.bool };
+            }
+            if (bin.op == .logical_or) {
+                const left = try evalExpr(bin.left, env);
+                if (left.bool) return Value{ .bool = true };
+                const right = try evalExpr(bin.right, env);
+                return Value{ .bool = right.bool };
+            }
+
             const left = try evalExpr(bin.left, env);
             const right = try evalExpr(bin.right, env);
 
@@ -1505,6 +1521,57 @@ fn builtin_str_char_at(_: std.mem.Allocator, args: []Value) !Value {
     return Value{ .string = str[@intCast(index)..][0..1] };
 }
 
+// Byte value (0-255) at a byte index.
+fn builtin_str_byte_at(_: std.mem.Allocator, args: []Value) !Value {
+    if (args.len != 2) return error.InvalidArguments;
+    if (args[0] != .string or args[1] != .int) return error.TypeError;
+    const str = args[0].string;
+    const index = args[1].int;
+    if (index < 0 or index >= str.len) return error.IndexOutOfBounds;
+    return Value{ .int = str[@intCast(index)] };
+}
+
+// One-byte string from a byte value (0-255).
+fn builtin_str_from_byte(allocator: std.mem.Allocator, args: []Value) !Value {
+    if (args.len != 1) return error.InvalidArguments;
+    if (args[0] != .int) return error.TypeError;
+    const byte = args[0].int;
+    if (byte < 0 or byte > 255) return error.InvalidArguments;
+    const result = try allocator.alloc(u8, 1);
+    result[0] = @intCast(byte);
+    return Value{ .string = result };
+}
+
+// Read an entire file as a string; runtime error when it cannot be opened.
+fn builtin_read_file(allocator: std.mem.Allocator, args: []Value) !Value {
+    if (args.len != 1) return error.InvalidArguments;
+    if (args[0] != .string) return error.TypeError;
+    const contents = host_io.readFile(allocator, args[0].string) catch return error.IndexOutOfBounds;
+    return Value{ .string = contents };
+}
+
+// Create/truncate a file and write a string to it.
+fn builtin_write_file(_: std.mem.Allocator, args: []Value) !Value {
+    if (args.len != 2) return error.InvalidArguments;
+    if (args[0] != .string or args[1] != .string) return error.TypeError;
+    host_io.writeFile(args[0].string, args[1].string) catch return error.IndexOutOfBounds;
+    return Value{ .unit = {} };
+}
+
+// Whether a file exists at the given path.
+fn builtin_file_exists(_: std.mem.Allocator, args: []Value) !Value {
+    if (args.len != 1) return error.InvalidArguments;
+    if (args[0] != .string) return error.TypeError;
+    return Value{ .bool = host_io.fileExists(args[0].string) };
+}
+
+// Run a shell command and return its exit code (-1 if it cannot start).
+fn builtin_run_command(allocator: std.mem.Allocator, args: []Value) !Value {
+    if (args.len != 1) return error.InvalidArguments;
+    if (args[0] != .string) return error.TypeError;
+    return Value{ .int = host_io.runCommand(allocator, args[0].string) };
+}
+
 // Fail with a message when the condition is false.
 fn builtin_assert(_: std.mem.Allocator, args: []Value) !Value {
     if (args.len != 2) return error.InvalidArguments;
@@ -1548,4 +1615,10 @@ pub fn registerBuiltins(env: *Environment) !void {
     try env.setBuiltin("exit", builtin_exit);
     try env.setBuiltin("assert", builtin_assert);
     try env.setBuiltin("str_char_at", builtin_str_char_at);
+    try env.setBuiltin("str_byte_at", builtin_str_byte_at);
+    try env.setBuiltin("str_from_byte", builtin_str_from_byte);
+    try env.setBuiltin("read_file", builtin_read_file);
+    try env.setBuiltin("write_file", builtin_write_file);
+    try env.setBuiltin("file_exists", builtin_file_exists);
+    try env.setBuiltin("run_command", builtin_run_command);
 }

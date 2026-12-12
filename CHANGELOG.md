@@ -7,6 +7,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- 📁 **File I/O and Command Execution**
+  - `read_file(path)`, `write_file(path, content)`, and `file_exists(path)` for whole-file access relative to the working directory, plus `run_command(command)` which runs a shell command with inherited stdio and returns its exit code — the pieces needed for a self-hosted compiler driver
+- 🔢 **Non-Decimal Integer Literals**
+  - Hex (`0xFF`), binary (`0b1010`), and octal (`0o17`) literals with underscore separators (`1_000_000`), including in match patterns; invalid digits are compile errors
+- 🔤 **Byte-Level String Access**
+  - `str_byte_at(s, i) -> int` and `str_from_byte(b) -> str` for lexer-style character classification without lookup tables
+- 📚 **Standard Library Modules** (`std/`)
+  - `collections.elba` — generic `Vec<T>`, `Stack<T>`, `Queue<T>`, `Map<K, V>`, and `Set<T>` with mutating methods
+  - `char.elba` — ASCII classification and case conversion; `string.elba` gains `join`, `replace`, `count_substr`, `reverse`, `compare`, case conversion, and `split_lines`
+  - `sort.elba` — quicksort and binary search for `int`/`float`/`str` arrays; `path.elba` — basename/dirname/extension/join helpers
+  - `io.elba`, `os.elba`, `random.elba` — line-based I/O helpers, argument/command helpers, and a deterministic seeded RNG; `math.elba` gains `pow_int`, `gcd`, `lcm`, `factorial`, `clamp_int`, and `isqrt`
+
+### Fixed
+- ⚡ **Short-Circuit Logical Operators**
+  - `&&` and `||` now short-circuit in the AST and IR backends (previously both operands were always evaluated), so guard patterns like `i < len && arr[i] == x` are safe
+- 🧬 **Generic Equality in the IR Backend**
+  - Equality on unresolved type parameters (e.g. `Vec<T>.contains`) and on optionals of generic payloads now compares values instead of vacuously returning `true` or comparing inconsistent type descriptors
+- ✏️ **Method `self` Mutability and `-> unit`**
+  - Non-generic methods can now mutate `self` fields, and `-> unit` return annotations parse as the builtin unit type
+
 ## [0.3.0] - 2026-12-11
 
 ### Added

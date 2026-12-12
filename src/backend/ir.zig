@@ -151,6 +151,8 @@ pub const Opcode = enum {
 
     // String operations
     string_get, // Get one-character string at byte index (bounds-checked)
+    string_byte_get, // Get byte value (0-255) at byte index (bounds-checked)
+    byte_to_string, // One-byte string from byte value (0-255, checked)
 
     // Struct operations
     struct_new, // Create new struct

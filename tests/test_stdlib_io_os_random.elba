@@ -1,0 +1,49 @@
+// Standard library: io, os, random, and math extensions
+// Run with one program argument (see .args).
+
+take "../std/string.elba";
+take "../std/io.elba";
+take "../std/os.elba";
+take "../std/random.elba";
+take "../std/math.elba";
+
+// io: write_lines then read_lines round-trip (scratch file, see .gitignore)
+const path: str = "test_stdlib_io_scratch.txt";
+write_lines(path, ["alpha", "beta", "gamma"]);
+const lines: []str = read_lines(path);
+println(int_to_str(array_len(lines)));
+println(lines[1]);
+
+// os: argument helpers
+println(int_to_str(arg_count()));
+println(arg_at(0));
+println(arg_at(9));
+println(arg_or(9, "fallback"));
+println(bool_to_str(has_arg("hello")));
+println(bool_to_str(has_arg("missing")));
+println(bool_to_str(run_ok("exit 0")));
+println(bool_to_str(run_ok("exit 2")));
+
+// random: deterministic sequence for a fixed seed
+let rng: Rng = rng_new(42);
+println(int_to_str(rng.next_int(100)));
+println(int_to_str(rng.next_int(100)));
+let rng2: Rng = rng_new(42);
+println(int_to_str(rng2.next_int(100)));
+let rng3: Rng = rng_new(7);
+println(int_to_str(rng3.next_range(5, 10)));
+println(bool_to_str(rng3.next_bool()));
+println(float_to_str(rng3.next_float()));
+
+// math extensions
+println(int_to_str(gcd(48, 36)));
+println(int_to_str(gcd(7, 0)));
+println(int_to_str(lcm(4, 6)));
+println(int_to_str(factorial(5)));
+println(int_to_str(factorial(0)));
+println(int_to_str(pow_int(2, 10)));
+println(int_to_str(clamp_int(15, 0, 10)));
+println(int_to_str(clamp_int(-3, 0, 10)));
+println(int_to_str(isqrt(17)));
+println(int_to_str(isqrt(16)));
+println(int_to_str(isqrt(0)));

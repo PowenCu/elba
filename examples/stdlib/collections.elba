@@ -1,0 +1,39 @@
+// Standard library tour: collections, sorting, and paths
+
+take "../../std/collections.elba";
+take "../../std/sort.elba";
+take "../../std/path.elba";
+
+println("=== Collections ===");
+
+let scores: Vec<int> = vec_new<int>();
+scores.push(30);
+scores.push(10);
+scores.push(20);
+scores.reverse();
+println(int_to_str(scores.get(0)));
+
+const sorted: []int = sort_ints(scores.to_array());
+println(int_to_str(sorted[0]));
+println(int_to_str(sorted[2]));
+
+let counts: Map<str, int> = map_new<str, int>();
+for (word in ["elba", "compiler", "elba", "std", "elba"]) {
+    const current: int = counts.get(word) ?? 0;
+    counts.set(word, current + 1);
+}
+println(int_to_str(counts.get("elba")!));
+println(int_to_str(counts.len()));
+
+let seen: Set<str> = set_new<str>();
+for (word in ["a", "b", "a", "c", "b"]) {
+    seen.add(word);
+}
+println(int_to_str(seen.len()));
+
+println("=== Paths ===");
+const source: str = "src/frontend/parser.zig";
+println(basename(source));
+println(dirname(source));
+println(extension(source));
+println(join_path("zig-out", "bin/elba"));

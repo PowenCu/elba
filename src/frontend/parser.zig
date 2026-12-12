@@ -352,6 +352,9 @@ pub const Parser = struct {
                 // Check for generic type arguments like Box<int>
                 const type_args = try self.parseTypeArgs(true); // true = in type context
 
+                if (std.mem.eql(u8, type_name, "unit") and type_args.len == 0) {
+                    break :blk Type.unit;
+                }
                 if (std.mem.eql(u8, type_name, "Result")) {
                     if (type_args.len != 2) {
                         self.error_reporter.reportTokenError(
@@ -481,6 +484,9 @@ pub const Parser = struct {
                 // Check for generic type arguments like Box<int>
                 const type_args = try self.parseTypeArgs(true); // true = in type context
 
+                if (std.mem.eql(u8, type_name, "unit") and type_args.len == 0) {
+                    break :blk Type.unit;
+                }
                 if (std.mem.eql(u8, type_name, "Result")) {
                     if (type_args.len != 2) {
                         self.error_reporter.reportTokenError(
@@ -1545,17 +1551,88 @@ pub const Parser = struct {
         return expr;
     }
 
+    /// Decode an integer literal token (decimal, 0x/0b/0o-prefixed, with
+    /// optional underscore separators) to its unsigned magnitude.
+    fn parseIntMagnitude(self: *Parser, token: Token) error{ UnexpectedToken, OutOfMemory, InvalidCharacter, Overflow }!u64 {
+        const raw = self.source[token.loc.start..token.loc.end];
+        var cleaned = try std.ArrayList(u8).initCapacity(self.allocator, raw.len);
+        defer cleaned.deinit(self.allocator);
+        for (raw) |ch| {
+            if (ch != '_') try cleaned.append(self.allocator, ch);
+        }
+        const text = cleaned.items;
+
+        var base: u8 = 10;
+        var digits = text;
+        if (text.len > 2 and text[0] == '0') {
+            switch (text[1]) {
+                'x', 'X' => {
+                    base = 16;
+                    digits = text[2..];
+                },
+                'b', 'B' => {
+                    base = 2;
+                    digits = text[2..];
+                },
+                'o', 'O' => {
+                    base = 8;
+                    digits = text[2..];
+                },
+                else => {},
+            }
+        }
+        if (digits.len == 0) {
+            self.error_reporter.reportTokenError("error", "Invalid integer literal", token);
+            return error.InvalidCharacter;
+        }
+        return std.fmt.parseInt(u64, digits, base) catch |err| switch (err) {
+            error.Overflow => {
+                self.error_reporter.reportTokenError("error", "Integer literal out of range", token);
+                return error.Overflow;
+            },
+            error.InvalidCharacter => {
+                self.error_reporter.reportTokenError("error", "Invalid integer literal", token);
+                return error.InvalidCharacter;
+            },
+        };
+    }
+
+    fn parseFloatLiteral(self: *Parser, token: Token) error{ UnexpectedToken, OutOfMemory, InvalidCharacter, Overflow }!f64 {
+        const raw = self.source[token.loc.start..token.loc.end];
+        if (std.mem.indexOfScalar(u8, raw, '_') == null) {
+            return std.fmt.parseFloat(f64, raw) catch {
+                self.error_reporter.reportTokenError("error", "Invalid float literal", token);
+                return error.InvalidCharacter;
+            };
+        }
+        var cleaned = try std.ArrayList(u8).initCapacity(self.allocator, raw.len);
+        defer cleaned.deinit(self.allocator);
+        for (raw) |ch| {
+            if (ch != '_') try cleaned.append(self.allocator, ch);
+        }
+        return std.fmt.parseFloat(f64, cleaned.items) catch {
+            self.error_reporter.reportTokenError("error", "Invalid float literal", token);
+            return error.InvalidCharacter;
+        };
+    }
+
     fn parsePrimary(self: *Parser) error{ UnexpectedToken, OutOfMemory, InvalidCharacter, Overflow }!*Expr {
         switch (self.current.tag) {
             .number => {
-                const value = try std.fmt.parseInt(i64, self.source[self.current.loc.start..self.current.loc.end], 10);
+                const token = self.current;
+                const magnitude = try self.parseIntMagnitude(token);
+                if (magnitude > std.math.maxInt(i64)) {
+                    self.error_reporter.reportTokenError("error", "Integer literal out of range", token);
+                    return error.Overflow;
+                }
                 self.advance();
                 const expr = try self.allocator.create(Expr);
-                expr.* = .{ .int_literal = value };
+                expr.* = .{ .int_literal = @intCast(magnitude) };
                 return expr;
             },
             .float => {
-                const value = try std.fmt.parseFloat(f64, self.source[self.current.loc.start..self.current.loc.end]);
+                const token = self.current;
+                const value = try self.parseFloatLiteral(token);
                 self.advance();
                 const expr = try self.allocator.create(Expr);
                 expr.* = .{ .float_literal = value };
@@ -1984,8 +2061,7 @@ pub const Parser = struct {
         const negative = self.current.tag == .minus;
         if (negative) self.advance();
         if (self.current.tag == .float) {
-            const text = self.source[self.current.loc.start..self.current.loc.end];
-            const value = try std.fmt.parseFloat(f64, text);
+            const value = try self.parseFloatLiteral(self.current);
             self.advance();
             return .{ .float = if (negative) -value else value };
         }
@@ -1993,8 +2069,7 @@ pub const Parser = struct {
             self.error_reporter.reportTokenError("error", "Expected numeric pattern", self.current);
             return error.UnexpectedToken;
         }
-        const text = self.source[self.current.loc.start..self.current.loc.end];
-        const magnitude = try std.fmt.parseInt(u64, text, 10);
+        const magnitude = try self.parseIntMagnitude(self.current);
         self.advance();
         if (!negative) {
             if (magnitude > std.math.maxInt(i64)) return error.Overflow;

@@ -1,0 +1,37 @@
+// Standard I/O Library for Elba
+// Line-oriented helpers on top of the read_file/write_file/read_line
+// builtins. Import string.elba alongside this module for split_lines.
+
+// Read a file and split it into lines (see split_lines in string.elba).
+fn read_lines(path: str) -> []str {
+    return split_lines(read_file(path));
+}
+
+// Write lines to a file, each followed by '\n'. Creates or truncates.
+fn write_lines(path: str, lines: []str) -> unit {
+    let content: str = "";
+    for (line in lines) {
+        content = str_concat(str_concat(content, line), "\n");
+    }
+    write_file(path, content);
+}
+
+// Print a prompt (no newline), then read one line from stdin.
+fn prompt(message: str) -> str {
+    print(message);
+    return read_line();
+}
+
+// Read lines from stdin until an empty line or EOF (read_line returns ""
+// for both, so the two cannot be distinguished).
+fn read_until_empty() -> []str {
+    let lines: []str = [];
+    while (true) {
+        const line: str = read_line();
+        if (line == "") {
+            break;
+        }
+        lines = array_push(lines, line);
+    }
+    lines
+}

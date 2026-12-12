@@ -1,0 +1,46 @@
+// Standard OS Library for Elba
+// Helpers over get_args(), exit(), and run_command().
+
+// Number of program arguments (excluding the script path).
+fn arg_count() -> int {
+    return array_len(get_args());
+}
+
+// Program argument at index, or "" when out of range.
+fn arg_at(index: int) -> str {
+    const args: []str = get_args();
+    if (index < 0 || index >= array_len(args)) {
+        return "";
+    }
+    return args[index];
+}
+
+// Program argument at index, or fallback when out of range.
+fn arg_or(index: int, fallback: str) -> str {
+    const args: []str = get_args();
+    if (index < 0 || index >= array_len(args)) {
+        return fallback;
+    }
+    return args[index];
+}
+
+fn has_arg(value: str) -> bool {
+    for (arg in get_args()) {
+        if (arg == value) {
+            return true;
+        }
+    }
+    return false;
+}
+
+// Run a shell command; true when it exits with code 0.
+fn run_ok(command: str) -> bool {
+    return run_command(command) == 0;
+}
+
+// Run a shell command and exit(1) when it fails.
+fn run_checked(command: str) -> unit {
+    if (run_command(command) != 0) {
+        exit(1);
+    }
+}

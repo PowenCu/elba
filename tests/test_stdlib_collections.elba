@@ -1,0 +1,83 @@
+// Standard library: collections (Vec, Stack, Queue, Map, Set)
+
+take "../std/collections.elba";
+
+// Vec
+let v: Vec<int> = vec_new<int>();
+println(bool_to_str(v.is_empty()));
+v.push(10);
+v.push(20);
+v.push(30);
+println(int_to_str(v.len()));
+println(int_to_str(v.get(1)));
+println(int_to_str(v.first()));
+println(int_to_str(v.last()));
+println(bool_to_str(v.contains(20)));
+println(bool_to_str(v.contains(99)));
+println(int_to_str(v.index_of(30)));
+println(int_to_str(v.index_of(99)));
+v.set(0, 11);
+println(int_to_str(v.get(0)));
+println(int_to_str(v.pop()));
+println(int_to_str(v.len()));
+v.insert_at(1, 99);
+println(int_to_str(v.get(1)));
+println(int_to_str(v.remove_at(0)));
+v.reverse();
+println(int_to_str(v.get(0)));
+const sliced: Vec<int> = v.slice(0, 2);
+println(int_to_str(sliced.len()));
+const from_arr: Vec<str> = vec_from_array<str>(["a", "b"]);
+println(from_arr.get(1));
+v.clear();
+println(bool_to_str(v.is_empty()));
+
+// Stack
+let s: Stack<str> = stack_new<str>();
+s.push("a");
+s.push("b");
+println(s.peek());
+println(s.pop());
+println(int_to_str(s.len()));
+s.clear();
+println(bool_to_str(s.is_empty()));
+
+// Queue
+let q: Queue<int> = queue_new<int>();
+q.enqueue(1);
+q.enqueue(2);
+q.enqueue(3);
+println(int_to_str(q.front()));
+println(int_to_str(q.len()));
+println(int_to_str(q.dequeue()));
+println(int_to_str(q.front()));
+println(int_to_str(q.dequeue()));
+println(int_to_str(q.dequeue()));
+println(bool_to_str(q.is_empty()));
+
+// Map
+let m: Map<str, int> = map_new<str, int>();
+m.set("one", 1);
+m.set("two", 2);
+m.set("one", 11);
+println(int_to_str(m.len()));
+println(int_to_str(m.get("one")!));
+println(bool_to_str(m.has("two")));
+println(bool_to_str(m.has("three")));
+println(bool_to_str(m.get("three") == null));
+println(int_to_str(array_len(m.keys())));
+println(int_to_str(m.values()[1]));
+println(bool_to_str(m.remove("two")));
+println(bool_to_str(m.remove("two")));
+println(int_to_str(m.len()));
+
+// Set
+let set: Set<int> = set_new<int>();
+println(bool_to_str(set.add(1)));
+println(bool_to_str(set.add(1)));
+println(bool_to_str(set.add(2)));
+println(int_to_str(set.len()));
+println(bool_to_str(set.contains(2)));
+println(bool_to_str(set.remove(1)));
+println(bool_to_str(set.contains(1)));
+println(int_to_str(set.to_array()[0]));

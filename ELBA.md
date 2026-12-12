@@ -222,9 +222,12 @@ arg_list    ::= expr ( "," expr )*
 ## Tokens (Lexical Rules)
 
 ```ebnf
-INT_LIT     ::= [0-9]+
+INT_LIT     ::= [0-9] ( [0-9] | "_" )*
+              | "0x" [0-9a-fA-F] ( [0-9a-fA-F] | "_" )*   (* hex *)
+              | "0b" [01] ( [01] | "_" )*                  (* binary *)
+              | "0o" [0-7] ( [0-7] | "_" )*                (* octal *)
 
-FLOAT_LIT   ::= [0-9]+ "." [0-9]+
+FLOAT_LIT   ::= [0-9] ( [0-9] | "_" )* "." [0-9] ( [0-9] | "_" )*
 
 STRING_LIT  ::= '"' ( [^"\\\r\n] | "\\" ( '"' | "\\" | "n" | "r" | "t" ) )* '"'
 
@@ -295,10 +298,11 @@ take    from
 | Category | Signatures |
 |----------|------------|
 | Output | `print(value) -> unit`, `println(value) -> unit` (scalars, recursively nested printable arrays/structs, and printable optional, union, `Result`, and `Future` values) |
-| Strings | `str_len(str) -> int`, `str_concat(str, str) -> str`, `str_substring(str, int, int) -> str`, `str_char_at(str, int) -> str` |
+| Strings | `str_len(str) -> int`, `str_concat(str, str) -> str`, `str_substring(str, int, int) -> str`, `str_char_at(str, int) -> str`, `str_byte_at(str, int) -> int`, `str_from_byte(int) -> str` |
 | String helpers | `str_split(str, str) -> []str`, `str_trim(str) -> str`, `str_contains(str, str) -> bool` |
 | Input | `read_line() -> str`, `get_args() -> []str` |
-| Process | `exit(int) -> unit`, `assert(bool, str) -> unit` |
+| Files | `read_file(str) -> str`, `write_file(str, str) -> unit`, `file_exists(str) -> bool` |
+| Process | `exit(int) -> unit`, `assert(bool, str) -> unit`, `run_command(str) -> int` |
 | Parsing | `str_to_int(str) -> int`, `str_to_float(str) -> float` |
 | Formatting | `int_to_str(int) -> str`, `float_to_str(float) -> str`, `bool_to_str(bool) -> str` |
 | Conversion | `int_to_float(int) -> float`, `float_to_int(float) -> int` |
@@ -306,7 +310,7 @@ take    from
 | Float math | `sqrt(float) -> float`, `floor(float) -> float`, `ceil(float) -> float` |
 | Arrays | `array_len([]T) -> int`, `array_push([]T, T) -> []T`, `array_pop([]T) -> []T`, `array_slice([]T, int, int) -> []T` |
 
-Substring and array-slice end indices are exclusive. `str_split` treats its delimiter as a complete string and rejects an empty delimiter. Parsing consumes the entire input; leading whitespace, trailing characters, overflow, and non-finite float results are runtime errors. `float_to_int` truncates toward zero and rejects non-finite or out-of-range values. Integer `abs` rejects the minimum signed integer because its positive value is not representable. Array helpers are functional: they return a new array and leave the input array unchanged. `array_pop` rejects an empty array. `str_char_at(s, i)` returns the one-character string at byte index `i` (identical to `s[i]`) and rejects out-of-bounds indices. `read_line()` reads one line from standard input without its trailing newline (a trailing `\r` is also stripped) and returns `""` at end of input. `get_args()` returns the program arguments given after the script path (`elba program.elba a b` yields `["a", "b"]`); the script path itself is excluded. `exit(code)` terminates the program with the given status code. `assert(condition, message)` does nothing when the condition holds and otherwise reports the message and terminates with a failure status.
+Substring and array-slice end indices are exclusive. `str_split` treats its delimiter as a complete string and rejects an empty delimiter. Parsing consumes the entire input; leading whitespace, trailing characters, overflow, and non-finite float results are runtime errors. `float_to_int` truncates toward zero and rejects non-finite or out-of-range values. Integer `abs` rejects the minimum signed integer because its positive value is not representable. Array helpers are functional: they return a new array and leave the input array unchanged. `array_pop` rejects an empty array. `str_char_at(s, i)` returns the one-character string at byte index `i` (identical to `s[i]`) and rejects out-of-bounds indices. `str_byte_at(s, i)` returns the byte value (0–255) at byte index `i`, and `str_from_byte(b)` builds a one-byte string from a value in 0–255; both reject out-of-range inputs at runtime. `read_line()` reads one line from standard input without its trailing newline (a trailing `\r` is also stripped) and returns `""` at end of input. `get_args()` returns the program arguments given after the script path (`elba program.elba a b` yields `["a", "b"]`); the script path itself is excluded. `exit(code)` terminates the program with the given status code. `assert(condition, message)` does nothing when the condition holds and otherwise reports the message and terminates with a failure status. `read_file(path)` returns the entire file content as a string and is a runtime error when the file cannot be opened; `write_file(path, content)` creates or truncates the file and writes the content; `file_exists(path)` reports whether a file exists at the path. Paths are interpreted relative to the process working directory. `run_command(command)` executes the string through the platform shell (`cmd /c` on Windows, `/bin/sh -c` elsewhere) with inherited standard streams and returns the command's exit code, or `-1` when the command cannot be started.
 
 ---
 
@@ -328,5 +332,8 @@ Substring and array-slice end indices are exclusive. `str_split` treats its deli
 - **Equality:** Arrays and structs compare recursively by value. Optional and union equality compares both the active payload type and its value.
 - **`for` loops:** Support arrays and integer ranges. Ranges may be ascending or descending and may use an inclusive end (`..=`).
 - **Negative number literals:** Represented as unary negation applied to a positive literal (e.g., `0 - 5` or `-5`). There is no standalone negative integer token.
+- **Integer literals:** Decimal, hex (`0xFF`), binary (`0b1010`), and octal (`0o17`) forms are supported, with `_` as a digit separator (`1_000_000`). Invalid digits for the chosen base are compile errors. Float literals are decimal only.
 - **String escapes:** String literals support `\n`, `\r`, `\t`, `\\`, and `\"`. Other escape sequences are compile errors, and raw newlines are not allowed inside a string literal.
 - **Module paths:** Must be string literals; resolved relative to the importing file's directory.
+- **Logical operators:** `&&` and `||` short-circuit: the right operand is evaluated only when the left operand does not decide the result.
+- **Standard library:** The `std/` directory ships importable modules — `collections.elba` (generic `Vec<T>`, `Stack<T>`, `Queue<T>`, `Map<K, V>`, `Set<T>`), `char.elba` (ASCII classification/conversion), `string.elba` (`join`, `replace`, `count_substr`, `reverse`, `compare`, case conversion, `split_lines`), `sort.elba` (quicksort/binary search for `int`/`float`/`str`), `path.elba` (basename/dirname/extension/join), `io.elba` (line-based file/stdin helpers), `os.elba` (argument and command helpers), `random.elba` (deterministic seeded `Rng`), and `math.elba` (`pow_int`, `gcd`, `lcm`, `factorial`, `clamp_int`, `isqrt`). Import them by relative path, e.g. `import "../std/collections.elba";`.

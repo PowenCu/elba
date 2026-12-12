@@ -1,0 +1,48 @@
+// Standard library: sort and path
+
+take "../std/sort.elba";
+take "../std/path.elba";
+
+// sort ints (input is not modified)
+const nums: []int = [5, 2, 8, 1, 2];
+const sorted_nums: []int = sort_ints(nums);
+println(int_to_str(sorted_nums[0]));
+println(int_to_str(sorted_nums[2]));
+println(int_to_str(sorted_nums[4]));
+println(int_to_str(nums[0]));
+println(int_to_str(binary_search_ints(sorted_nums, 8)));
+println(int_to_str(binary_search_ints(sorted_nums, 7)));
+println(bool_to_str(contains_int(sorted_nums, 1)));
+println(int_to_str(min_int(nums)));
+println(int_to_str(max_int(nums)));
+
+// sort floats
+const floats: []float = sort_floats([2.5, 0.5, 1.5]);
+println(float_to_str(floats[0]));
+println(float_to_str(min_float(floats)));
+println(float_to_str(max_float(floats)));
+
+// sort strings
+const words: []str = sort_strs(["pear", "apple", "kiwi"]);
+println(words[0]);
+println(words[2]);
+println(int_to_str(binary_search_strs(words, "kiwi")));
+println(int_to_str(binary_search_strs(words, "fig")));
+
+// path
+println(basename("a/b/c.txt"));
+println(basename("c.txt"));
+println(basename("/a/b/"));
+println(dirname("a/b/c.txt"));
+println(dirname("c.txt"));
+println(extension("a/b/c.txt"));
+println(extension("a/b/c"));
+println(extension(".hidden"));
+println(stem("a/b/c.txt"));
+println(join_path("a/b", "c.txt"));
+println(join_path("a/b/", "c.txt"));
+println(join_path("a/b", "/c.txt"));
+println(join_path("", "c.txt"));
+println(bool_to_str(is_absolute("/a/b")));
+println(bool_to_str(is_absolute("a/b")));
+println(bool_to_str(is_absolute("C:\\a\\b")));

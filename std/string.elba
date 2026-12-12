@@ -48,8 +48,18 @@ fn repeat(s: str, n: int) -> str {
     result
 }
 
-// Join array of strings with separator
-// (Would work better with actual arrays, but showing concept)
+// Join an array of strings with a separator between elements.
+fn join(parts: []str, sep: str) -> str {
+    let result: str = "";
+    for (i in 0..array_len(parts)) {
+        if (i > 0) {
+            result = str_concat(result, sep);
+        }
+        result = str_concat(result, parts[i]);
+    }
+    result
+}
+
 fn join_two(s1: str, s2: str, sep: str) -> str {
     return str_concat(str_concat(s1, sep), s2);
 }
@@ -57,6 +67,129 @@ fn join_two(s1: str, s2: str, sep: str) -> str {
 fn join_three(s1: str, s2: str, s3: str, sep: str) -> str {
     const first: str = str_concat(str_concat(s1, sep), s2);
     return str_concat(str_concat(first, sep), s3);
+}
+
+// Replace every occurrence of `needle` with `replacement`. An empty
+// `needle` leaves the string unchanged.
+fn replace(s: str, needle: str, replacement: str) -> str {
+    if (str_len(needle) == 0) {
+        return s;
+    }
+    let result: str = "";
+    let i: int = 0;
+    while (i < str_len(s)) {
+        if (i + str_len(needle) <= str_len(s) && str_substring(s, i, i + str_len(needle)) == needle) {
+            result = str_concat(result, replacement);
+            i += str_len(needle);
+        } else {
+            result = str_concat(result, s[i]);
+            i += 1;
+        }
+    }
+    result
+}
+
+// Count non-overlapping occurrences of `sub` in `s`.
+fn count_substr(s: str, sub: str) -> int {
+    if (str_len(sub) == 0) {
+        return 0;
+    }
+    let count: int = 0;
+    let i: int = 0;
+    while (i + str_len(sub) <= str_len(s)) {
+        if (str_substring(s, i, i + str_len(sub)) == sub) {
+            count += 1;
+            i += str_len(sub);
+        } else {
+            i += 1;
+        }
+    }
+    count
+}
+
+// Reverse a string byte by byte. (Byte-wise: multi-byte characters are
+// reversed as individual bytes, so this is exact for ASCII text.)
+fn reverse(s: str) -> str {
+    let result: str = "";
+    let i: int = str_len(s) - 1;
+    while (i >= 0) {
+        result = str_concat(result, s[i]);
+        i -= 1;
+    }
+    result
+}
+
+// Lexicographic byte comparison: -1 when a < b, 0 when equal, 1 when a > b.
+fn compare(a: str, b: str) -> int {
+    let i: int = 0;
+    while (i < str_len(a) && i < str_len(b)) {
+        const ba: int = str_byte_at(a, i);
+        const bb: int = str_byte_at(b, i);
+        if (ba < bb) {
+            return 0 - 1;
+        }
+        if (ba > bb) {
+            return 1;
+        }
+        i += 1;
+    }
+    if (str_len(a) < str_len(b)) {
+        return 0 - 1;
+    }
+    if (str_len(a) > str_len(b)) {
+        return 1;
+    }
+    0
+}
+
+// ASCII-only case conversion, byte by byte.
+fn to_upper_str(s: str) -> str {
+    let result: str = "";
+    for (i in 0..str_len(s)) {
+        const b: int = str_byte_at(s, i);
+        if (b >= 97 && b <= 122) {
+            result = str_concat(result, str_from_byte(b - 32));
+        } else {
+            result = str_concat(result, s[i]);
+        }
+    }
+    result
+}
+
+fn to_lower_str(s: str) -> str {
+    let result: str = "";
+    for (i in 0..str_len(s)) {
+        const b: int = str_byte_at(s, i);
+        if (b >= 65 && b <= 90) {
+            result = str_concat(result, str_from_byte(b + 32));
+        } else {
+            result = str_concat(result, s[i]);
+        }
+    }
+    result
+}
+
+// Split into lines on '\n', stripping a trailing '\r' from each line.
+// A trailing newline does not produce a final empty line.
+fn split_lines(s: str) -> []str {
+    if (str_len(s) == 0) {
+        return [];
+    }
+    let lines: []str = str_split(s, "\n");
+    let count: int = array_len(lines);
+    if (count > 0 && lines[count - 1] == "") {
+        lines = array_pop(lines);
+        count -= 1;
+    }
+    let out: []str = [];
+    for (i in 0..count) {
+        let line: str = lines[i];
+        if (str_len(line) > 0 && line[str_len(line) - 1] == "\r") {
+            line = str_substring(line, 0, str_len(line) - 1);
+        }
+        out = array_push(out, line);
+    }
+    out
 }
 
 // Pad string to the left with spaces

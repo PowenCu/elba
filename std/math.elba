@@ -59,3 +59,74 @@ fn round(x: float) -> float {
     }
     floored
 }
+
+// Integer power with a non-negative exponent (checked arithmetic applies).
+fn pow_int(base: int, exp: int) -> int {
+    return base ** exp;
+}
+
+// Greatest common divisor of two non-negative integers (Euclid's algorithm).
+fn gcd(a: int, b: int) -> int {
+    let x: int = a;
+    let y: int = b;
+    while (y != 0) {
+        const r: int = x % y;
+        x = y;
+        y = r;
+    }
+    x
+}
+
+// Least common multiple of two positive integers.
+fn lcm(a: int, b: int) -> int {
+    if (a == 0 || b == 0) {
+        return 0;
+    }
+    return (a / gcd(a, b)) * b;
+}
+
+// Factorial of a non-negative integer (0! = 1).
+fn factorial(n: int) -> int {
+    let result: int = 1;
+    let i: int = 2;
+    while (i <= n) {
+        result = result * i;
+        i += 1;
+    }
+    result
+}
+
+// Clamp an integer between min and max.
+fn clamp_int(value: int, min_val: int, max_val: int) -> int {
+    if (value < min_val) {
+        return min_val;
+    }
+    if (value > max_val) {
+        return max_val;
+    }
+    value
+}
+
+// Integer square root: the largest r with r * r <= n (n >= 0).
+fn isqrt(n: int) -> int {
+    if (n < 2) {
+        return n;
+    }
+    let lo: int = 1;
+    let hi: int = n;
+    let best: int = 1;
+    while (lo <= hi) {
+        const mid: int = (lo + hi) / 2;
+        const square: int = mid * mid;
+        if (square == n) {
+            return mid;
+        }
+        if (square < n) {
+            best = mid;
+            lo = mid + 1;
+        } else {
+            hi = mid - 1;
+        }
+    }
+    best
+}

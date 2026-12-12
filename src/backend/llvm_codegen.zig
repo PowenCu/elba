@@ -197,6 +197,15 @@ pub const LLVMCodeGen = struct {
         try self.declareCFunction(errno_function_name, self.ptr_type, &[_]c.LLVMTypeRef{}, false);
         try self.declareCFunction("getchar", self.i32_type, &[_]c.LLVMTypeRef{}, false);
         try self.declareCFunction("realloc", self.ptr_type, &[_]c.LLVMTypeRef{ self.ptr_type, self.i64_type }, false);
+        try self.declareCFunction("fopen", self.ptr_type, &[_]c.LLVMTypeRef{ self.ptr_type, self.ptr_type }, false);
+        try self.declareCFunction("fread", self.i64_type, &[_]c.LLVMTypeRef{ self.ptr_type, self.i64_type, self.i64_type, self.ptr_type }, false);
+        try self.declareCFunction("fwrite", self.i64_type, &[_]c.LLVMTypeRef{ self.ptr_type, self.i64_type, self.i64_type, self.ptr_type }, false);
+        try self.declareCFunction("fclose", self.i32_type, &[_]c.LLVMTypeRef{self.ptr_type}, false);
+        try self.declareCFunction("fseek", self.i32_type, &[_]c.LLVMTypeRef{ self.ptr_type, self.i64_type, self.i32_type }, false);
+        try self.declareCFunction("ftell", self.i64_type, &[_]c.LLVMTypeRef{self.ptr_type}, false);
+        try self.declareCFunction("rewind", self.void_type, &[_]c.LLVMTypeRef{self.ptr_type}, false);
+        try self.declareCFunction("system", self.i32_type, &[_]c.LLVMTypeRef{self.ptr_type}, false);
+        try self.declareCFunction("fflush", self.i32_type, &[_]c.LLVMTypeRef{self.ptr_type}, false);
 
         // Program arguments captured from the C entry point (see the entry
         // function handling in generateFunction) for the get_args() builtin.
@@ -224,6 +233,7 @@ pub const LLVMCodeGen = struct {
 
         // String manipulation functions
         try self.declareStringFunctions();
+        try self.defineFileHelpers();
         try self.defineTaggedEquality();
         try self.defineTaggedTypeCheck();
     }
@@ -258,6 +268,153 @@ pub const LLVMCodeGen = struct {
             .value = c.LLVMBuildExtractValue(self.builder, pair, 0, "checked_value"),
             .overflow = c.LLVMBuildExtractValue(self.builder, pair, 1, "checked_overflow"),
         };
+    }
+
+    /// Emit the shared "cannot open file" failure path: puts + exit(1).
+    /// The builder must be positioned in a block with no terminator; this
+    /// leaves it in a block ending with unreachable.
+    fn emitFileOpenFailure(self: *Self) !void {
+        const puts_function = self.functions.get("puts").?;
+        var message_arguments = [_]c.LLVMValueRef{try self.createStringConstant("Cannot open file!")};
+        _ = c.LLVMBuildCall2(
+            self.builder,
+            c.LLVMGlobalGetValueType(puts_function),
+            puts_function,
+            &message_arguments,
+            1,
+            "",
+        );
+        const exit_function = self.functions.get("exit").?;
+        var exit_arguments = [_]c.LLVMValueRef{c.LLVMConstInt(self.i32_type, 1, 0)};
+        _ = c.LLVMBuildCall2(
+            self.builder,
+            c.LLVMGlobalGetValueType(exit_function),
+            exit_function,
+            &exit_arguments,
+            1,
+            "",
+        );
+        _ = c.LLVMBuildUnreachable(self.builder);
+    }
+
+    /// Define `elba_read_file`, `elba_write_file`, and `elba_file_exists`
+    /// helpers on top of libc stdio.
+    fn defineFileHelpers(self: *Self) !void {
+        const fopen_function = self.functions.get("fopen").?;
+        const fread_function = self.functions.get("fread").?;
+        const fwrite_function = self.functions.get("fwrite").?;
+        const fclose_function = self.functions.get("fclose").?;
+        const fseek_function = self.functions.get("fseek").?;
+        const ftell_function = self.functions.get("ftell").?;
+        const rewind_function = self.functions.get("rewind").?;
+        const malloc_function = self.functions.get("malloc").?;
+        const strlen_function = self.functions.get("strlen").?;
+        const null_ptr = c.LLVMConstNull(self.ptr_type);
+        const zero_i64 = c.LLVMConstInt(self.i64_type, 0, 0);
+        const one_i64 = c.LLVMConstInt(self.i64_type, 1, 0);
+
+        // elba_read_file(path) -> ptr
+        {
+            var param_types = [_]c.LLVMTypeRef{self.ptr_type};
+            const function_type = c.LLVMFunctionType(self.ptr_type, &param_types, 1, 0);
+            const function = c.LLVMAddFunction(self.module, "elba_read_file", function_type);
+            try self.functions.put("elba_read_file", function);
+
+            const entry = c.LLVMAppendBasicBlockInContext(self.context, function, "entry");
+            const failure = c.LLVMAppendBasicBlockInContext(self.context, function, "open_failure");
+            const opened = c.LLVMAppendBasicBlockInContext(self.context, function, "opened");
+
+            c.LLVMPositionBuilderAtEnd(self.builder, entry);
+            const path = c.LLVMGetParam(function, 0);
+            const mode = try self.createStringConstant("rb");
+            var fopen_arguments = [_]c.LLVMValueRef{ path, mode };
+            const file = c.LLVMBuildCall2(self.builder, c.LLVMGlobalGetValueType(fopen_function), fopen_function, &fopen_arguments, 2, "read_file_handle");
+            const is_null = c.LLVMBuildICmp(self.builder, c.LLVMIntEQ, file, null_ptr, "read_file_is_null");
+            _ = c.LLVMBuildCondBr(self.builder, is_null, failure, opened);
+
+            c.LLVMPositionBuilderAtEnd(self.builder, failure);
+            try self.emitFileOpenFailure();
+
+            c.LLVMPositionBuilderAtEnd(self.builder, opened);
+            var fseek_arguments = [_]c.LLVMValueRef{ file, zero_i64, c.LLVMConstInt(self.i32_type, 2, 0) };
+            _ = c.LLVMBuildCall2(self.builder, c.LLVMGlobalGetValueType(fseek_function), fseek_function, &fseek_arguments, 3, "");
+            var ftell_arguments = [_]c.LLVMValueRef{file};
+            const size = c.LLVMBuildCall2(self.builder, c.LLVMGlobalGetValueType(ftell_function), ftell_function, &ftell_arguments, 1, "read_file_size");
+            var rewind_arguments = [_]c.LLVMValueRef{file};
+            _ = c.LLVMBuildCall2(self.builder, c.LLVMGlobalGetValueType(rewind_function), rewind_function, &rewind_arguments, 1, "");
+            const allocation_size = c.LLVMBuildAdd(self.builder, size, one_i64, "read_file_allocation");
+            var malloc_arguments = [_]c.LLVMValueRef{allocation_size};
+            const buffer = c.LLVMBuildCall2(self.builder, c.LLVMGlobalGetValueType(malloc_function), malloc_function, &malloc_arguments, 1, "read_file_buffer");
+            var fread_arguments = [_]c.LLVMValueRef{ buffer, one_i64, size, file };
+            _ = c.LLVMBuildCall2(self.builder, c.LLVMGlobalGetValueType(fread_function), fread_function, &fread_arguments, 4, "");
+            var end_indices = [_]c.LLVMValueRef{size};
+            const terminator = c.LLVMBuildGEP2(self.builder, self.i8_type, buffer, &end_indices, 1, "read_file_terminator");
+            _ = c.LLVMBuildStore(self.builder, c.LLVMConstInt(self.i8_type, 0, 0), terminator);
+            var fclose_arguments = [_]c.LLVMValueRef{file};
+            _ = c.LLVMBuildCall2(self.builder, c.LLVMGlobalGetValueType(fclose_function), fclose_function, &fclose_arguments, 1, "");
+            _ = c.LLVMBuildRet(self.builder, buffer);
+        }
+
+        // elba_write_file(path, contents) -> void
+        {
+            var param_types = [_]c.LLVMTypeRef{ self.ptr_type, self.ptr_type };
+            const function_type = c.LLVMFunctionType(self.void_type, &param_types, 2, 0);
+            const function = c.LLVMAddFunction(self.module, "elba_write_file", function_type);
+            try self.functions.put("elba_write_file", function);
+
+            const entry = c.LLVMAppendBasicBlockInContext(self.context, function, "entry");
+            const failure = c.LLVMAppendBasicBlockInContext(self.context, function, "open_failure");
+            const opened = c.LLVMAppendBasicBlockInContext(self.context, function, "opened");
+
+            c.LLVMPositionBuilderAtEnd(self.builder, entry);
+            const path = c.LLVMGetParam(function, 0);
+            const contents = c.LLVMGetParam(function, 1);
+            const mode = try self.createStringConstant("wb");
+            var fopen_arguments = [_]c.LLVMValueRef{ path, mode };
+            const file = c.LLVMBuildCall2(self.builder, c.LLVMGlobalGetValueType(fopen_function), fopen_function, &fopen_arguments, 2, "write_file_handle");
+            const is_null = c.LLVMBuildICmp(self.builder, c.LLVMIntEQ, file, null_ptr, "write_file_is_null");
+            _ = c.LLVMBuildCondBr(self.builder, is_null, failure, opened);
+
+            c.LLVMPositionBuilderAtEnd(self.builder, failure);
+            try self.emitFileOpenFailure();
+
+            c.LLVMPositionBuilderAtEnd(self.builder, opened);
+            var strlen_arguments = [_]c.LLVMValueRef{contents};
+            const length = c.LLVMBuildCall2(self.builder, c.LLVMGlobalGetValueType(strlen_function), strlen_function, &strlen_arguments, 1, "write_file_length");
+            var fwrite_arguments = [_]c.LLVMValueRef{ contents, one_i64, length, file };
+            _ = c.LLVMBuildCall2(self.builder, c.LLVMGlobalGetValueType(fwrite_function), fwrite_function, &fwrite_arguments, 4, "");
+            var fclose_arguments = [_]c.LLVMValueRef{file};
+            _ = c.LLVMBuildCall2(self.builder, c.LLVMGlobalGetValueType(fclose_function), fclose_function, &fclose_arguments, 1, "");
+            _ = c.LLVMBuildRetVoid(self.builder);
+        }
+
+        // elba_file_exists(path) -> i1
+        {
+            var param_types = [_]c.LLVMTypeRef{self.ptr_type};
+            const function_type = c.LLVMFunctionType(self.i1_type, &param_types, 1, 0);
+            const function = c.LLVMAddFunction(self.module, "elba_file_exists", function_type);
+            try self.functions.put("elba_file_exists", function);
+
+            const entry = c.LLVMAppendBasicBlockInContext(self.context, function, "entry");
+            const missing = c.LLVMAppendBasicBlockInContext(self.context, function, "missing");
+            const present = c.LLVMAppendBasicBlockInContext(self.context, function, "present");
+
+            c.LLVMPositionBuilderAtEnd(self.builder, entry);
+            const path = c.LLVMGetParam(function, 0);
+            const mode = try self.createStringConstant("rb");
+            var fopen_arguments = [_]c.LLVMValueRef{ path, mode };
+            const file = c.LLVMBuildCall2(self.builder, c.LLVMGlobalGetValueType(fopen_function), fopen_function, &fopen_arguments, 2, "exists_handle");
+            const is_null = c.LLVMBuildICmp(self.builder, c.LLVMIntEQ, file, null_ptr, "exists_is_null");
+            _ = c.LLVMBuildCondBr(self.builder, is_null, missing, present);
+
+            c.LLVMPositionBuilderAtEnd(self.builder, missing);
+            _ = c.LLVMBuildRet(self.builder, c.LLVMConstInt(self.i1_type, 0, 0));
+
+            c.LLVMPositionBuilderAtEnd(self.builder, present);
+            var fclose_arguments = [_]c.LLVMValueRef{file};
+            _ = c.LLVMBuildCall2(self.builder, c.LLVMGlobalGetValueType(fclose_function), fclose_function, &fclose_arguments, 1, "");
+            _ = c.LLVMBuildRet(self.builder, c.LLVMConstInt(self.i1_type, 1, 0));
+        }
     }
 
     /// Define `elba_read_line`: read one line from stdin with getchar(),
@@ -1120,6 +1277,51 @@ pub const LLVMCodeGen = struct {
                 _ = c.LLVMBuildStore(self.builder, c.LLVMConstInt(self.i8_type, 0, 0), terminator);
                 try self.stack.append(self.allocator, buffer);
             },
+            .string_byte_get => {
+                const index = self.toI64(self.stack.pop() orelse return error.StackUnderflow);
+                const string = self.toPtr(self.stack.pop() orelse return error.StackUnderflow);
+                const strlen_func = self.functions.get("strlen").?;
+                var strlen_arguments = [_]c.LLVMValueRef{string};
+                const string_length = c.LLVMBuildCall2(
+                    self.builder,
+                    c.LLVMGlobalGetValueType(strlen_func),
+                    strlen_func,
+                    &strlen_arguments,
+                    1,
+                    "string_byte_get_length",
+                );
+                try self.emitIndexBoundsCheck(index, string_length);
+                var source_indices = [_]c.LLVMValueRef{index};
+                const source = c.LLVMBuildGEP2(self.builder, self.i8_type, string, &source_indices, 1, "string_byte_get_source");
+                const byte = c.LLVMBuildLoad2(self.builder, self.i8_type, source, "string_byte_get_byte");
+                const byte_i64 = c.LLVMBuildZExt(self.builder, byte, self.i64_type, "string_byte_get_value");
+                try self.stack.append(self.allocator, byte_i64);
+            },
+            .byte_to_string => {
+                const byte = self.toI64(self.stack.pop() orelse return error.StackUnderflow);
+                const zero = c.LLVMConstInt(self.i64_type, 0, 0);
+                const max_byte = c.LLVMConstInt(self.i64_type, 255, 0);
+                const too_small = c.LLVMBuildICmp(self.builder, c.LLVMIntSLT, byte, zero, "byte_to_string_too_small");
+                const too_large = c.LLVMBuildICmp(self.builder, c.LLVMIntSGT, byte, max_byte, "byte_to_string_too_large");
+                try self.emitRuntimeGuardWithMessage(c.LLVMBuildOr(self.builder, too_small, too_large, "byte_to_string_invalid"), "Byte value out of range!");
+                const malloc_func = self.functions.get("malloc").?;
+                const two = c.LLVMConstInt(self.i64_type, 2, 0);
+                var malloc_arguments = [_]c.LLVMValueRef{two};
+                const buffer = c.LLVMBuildCall2(
+                    self.builder,
+                    c.LLVMGlobalGetValueType(malloc_func),
+                    malloc_func,
+                    &malloc_arguments,
+                    1,
+                    "byte_to_string_buffer",
+                );
+                const byte_i8 = c.LLVMBuildTrunc(self.builder, byte, self.i8_type, "byte_to_string_byte");
+                _ = c.LLVMBuildStore(self.builder, byte_i8, buffer);
+                var end_indices = [_]c.LLVMValueRef{c.LLVMConstInt(self.i64_type, 1, 0)};
+                const terminator = c.LLVMBuildGEP2(self.builder, self.i8_type, buffer, &end_indices, 1, "byte_to_string_terminator");
+                _ = c.LLVMBuildStore(self.builder, c.LLVMConstInt(self.i8_type, 0, 0), terminator);
+                try self.stack.append(self.allocator, buffer);
+            },
             .array_get => {
                 // Pop index and array pointer
                 const index = self.stack.pop() orelse return error.StackUnderflow;
@@ -1892,6 +2094,96 @@ pub const LLVMCodeGen = struct {
 
         if (std.mem.eql(u8, func_name, "get_args")) {
             try self.generateGetArgs();
+            return;
+        }
+
+        if (std.mem.eql(u8, func_name, "read_file")) {
+            const path = self.toPtr(self.stack.pop() orelse return error.StackUnderflow);
+            const read_file_func = self.functions.get("elba_read_file").?;
+            var arguments = [_]c.LLVMValueRef{path};
+            const result = c.LLVMBuildCall2(
+                self.builder,
+                c.LLVMGlobalGetValueType(read_file_func),
+                read_file_func,
+                &arguments,
+                1,
+                "read_file",
+            );
+            try self.stack.append(self.allocator, result);
+            return;
+        }
+
+        if (std.mem.eql(u8, func_name, "write_file")) {
+            const contents = self.toPtr(self.stack.pop() orelse return error.StackUnderflow);
+            const path = self.toPtr(self.stack.pop() orelse return error.StackUnderflow);
+            const write_file_func = self.functions.get("elba_write_file").?;
+            var arguments = [_]c.LLVMValueRef{ path, contents };
+            _ = c.LLVMBuildCall2(
+                self.builder,
+                c.LLVMGlobalGetValueType(write_file_func),
+                write_file_func,
+                &arguments,
+                2,
+                "",
+            );
+            try self.stack.append(self.allocator, c.LLVMConstInt(self.i64_type, 0, 0));
+            return;
+        }
+
+        if (std.mem.eql(u8, func_name, "file_exists")) {
+            const path = self.toPtr(self.stack.pop() orelse return error.StackUnderflow);
+            const exists_func = self.functions.get("elba_file_exists").?;
+            var arguments = [_]c.LLVMValueRef{path};
+            const result = c.LLVMBuildCall2(
+                self.builder,
+                c.LLVMGlobalGetValueType(exists_func),
+                exists_func,
+                &arguments,
+                1,
+                "file_exists",
+            );
+            const result_i64 = c.LLVMBuildZExt(self.builder, result, self.i64_type, "file_exists_ext");
+            try self.stack.append(self.allocator, result_i64);
+            return;
+        }
+
+        if (std.mem.eql(u8, func_name, "run_command")) {
+            const command = self.toPtr(self.stack.pop() orelse return error.StackUnderflow);
+            // Flush buffered stdout so parent output precedes child output.
+            const fflush_func = self.functions.get("fflush").?;
+            var fflush_arguments = [_]c.LLVMValueRef{c.LLVMConstNull(self.ptr_type)};
+            _ = c.LLVMBuildCall2(
+                self.builder,
+                c.LLVMGlobalGetValueType(fflush_func),
+                fflush_func,
+                &fflush_arguments,
+                1,
+                "",
+            );
+            const system_func = self.functions.get("system").?;
+            var arguments = [_]c.LLVMValueRef{command};
+            const status = c.LLVMBuildCall2(
+                self.builder,
+                c.LLVMGlobalGetValueType(system_func),
+                system_func,
+                &arguments,
+                1,
+                "run_command_status",
+            );
+            const status_i64 = c.LLVMBuildSExt(self.builder, status, self.i64_type, "run_command_status_i64");
+            const result = if (builtin.os.tag == .windows)
+                status_i64
+            else blk: {
+                // POSIX system() returns a wait status: the exit code lives
+                // in bits 8-15 when the low 7 bits are zero (WIFEXITED).
+                const zero = c.LLVMConstInt(self.i64_type, 0, 0);
+                const minus_one = c.LLVMConstInt(self.i64_type, @bitCast(@as(i64, -1)), 0);
+                const low_bits = c.LLVMBuildAnd(self.builder, status_i64, c.LLVMConstInt(self.i64_type, 0x7f, 0), "run_command_low_bits");
+                const exited = c.LLVMBuildICmp(self.builder, c.LLVMIntEQ, low_bits, zero, "run_command_exited");
+                const code = c.LLVMBuildAnd(self.builder, c.LLVMBuildLShr(self.builder, status_i64, c.LLVMConstInt(self.i64_type, 8, 0), "run_command_shifted"), c.LLVMConstInt(self.i64_type, 0xff, 0), "run_command_code");
+                break :blk c.LLVMBuildSelect(self.builder, exited, code, minus_one, "run_command_result");
+            };
+            try self.stack.append(self.allocator, result);
             return;
         }
 

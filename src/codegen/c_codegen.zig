@@ -53,6 +53,10 @@ pub const CCodeGen = struct {
         get_args,
         exit,
         assert,
+        read_file,
+        write_file,
+        file_exists,
+        run_command,
 
         pub fn fromName(name: []const u8) ?BuiltinFunction {
             const map = std.StaticStringMap(BuiltinFunction).initComptime(.{
@@ -85,13 +89,17 @@ pub const CCodeGen = struct {
                 .{ "get_args", .get_args },
                 .{ "exit", .exit },
                 .{ "assert", .assert },
+                .{ "read_file", .read_file },
+                .{ "write_file", .write_file },
+                .{ "file_exists", .file_exists },
+                .{ "run_command", .run_command },
             });
             return map.get(name);
         }
 
         pub fn usesStrings(self: BuiltinFunction) bool {
             return switch (self) {
-                .println, .print, .str_len, .str_concat, .str_substring, .str_split, .str_trim, .str_contains, .str_to_int, .str_to_float, .int_to_str, .float_to_str, .bool_to_str, .read_line, .get_args, .assert => true,
+                .println, .print, .str_len, .str_concat, .str_substring, .str_split, .str_trim, .str_contains, .str_to_int, .str_to_float, .int_to_str, .float_to_str, .bool_to_str, .read_line, .get_args, .assert, .read_file, .write_file, .file_exists, .run_command => true,
                 else => false,
             };
         }
@@ -217,6 +225,14 @@ pub const CCodeGen = struct {
                         self.uses_strings = true;
                         try self.used_builtins.put("str_char_at", true);
                     },
+                    .string_byte_get => {
+                        self.uses_strings = true;
+                        try self.used_builtins.put("str_byte_at", true);
+                    },
+                    .byte_to_string => {
+                        self.uses_strings = true;
+                        try self.used_builtins.put("str_from_byte", true);
+                    },
                     .struct_new, .field_get, .field_set => self.uses_structs = true,
                     .optional_wrap, .optional_unwrap, .optional_is_null, .result_ok, .result_err, .result_is_err, .result_unwrap_ok, .result_unwrap_err, .future_wrap, .future_unwrap => self.uses_tagged_values = true,
                     .type_check => {
@@ -275,6 +291,11 @@ pub const CCodeGen = struct {
         }
         if (self.used_builtins.contains("str_to_int") or self.used_builtins.contains("str_to_float")) {
             try self.writeLine("#include <errno.h>");
+        }
+        if (self.used_builtins.contains("run_command")) {
+            try self.writeLine("#ifndef _WIN32");
+            try self.writeLine("#include <sys/wait.h>");
+            try self.writeLine("#endif");
         }
 
         // Only include math.h if math functions are used
@@ -630,8 +651,10 @@ pub const CCodeGen = struct {
         try self.writeLine("    while ((ch = getchar()) != EOF && ch != '\\n') {");
         try self.writeLine("        if (length + 1 >= capacity) {");
         try self.writeLine("            capacity *= 2;");
-        try self.writeLine("            char* grown = (char*)realloc(line, capacity);");
-        try self.writeLine("            if (!grown) { fprintf(stderr, \"Memory allocation failed!\\n\"); elba_cleanup(); exit(1); }");
+        // Grow via elba_malloc (not realloc) so the cleanup registry never
+        // holds a stale pointer; the old buffer is freed at exit.
+        try self.writeLine("            char* grown = (char*)elba_malloc(capacity);");
+        try self.writeLine("            memcpy(grown, line, length);");
         try self.writeLine("            line = grown;");
         try self.writeLine("        }");
         try self.writeLine("        line[length++] = (char)ch;");
@@ -639,6 +662,56 @@ pub const CCodeGen = struct {
         try self.writeLine("    if (length > 0 && line[length - 1] == '\\r') length--;");
         try self.writeLine("    line[length] = '\\0';");
         try self.writeLine("    return line;");
+        try self.writeLine("}");
+        try self.writeLine("");
+        try self.writeLine("static ElbaString elba_read_file(ElbaString path) {");
+        try self.writeLine("    FILE* file = fopen(path, \"rb\");");
+        try self.writeLine("    if (!file) { fprintf(stderr, \"Cannot open file: %s\\n\", path); elba_cleanup(); exit(1); }");
+        try self.writeLine("    size_t capacity = 8192;");
+        try self.writeLine("    size_t length = 0;");
+        try self.writeLine("    char* contents = (char*)elba_malloc(capacity);");
+        try self.writeLine("    size_t read_count;");
+        try self.writeLine("    while ((read_count = fread(contents + length, 1, capacity - length, file)) > 0) {");
+        try self.writeLine("        length += read_count;");
+        try self.writeLine("        if (length == capacity) {");
+        try self.writeLine("            capacity *= 2;");
+        // Grow via elba_malloc (not realloc) so the cleanup registry never
+        // holds a stale pointer; the old buffer is freed at exit.
+        try self.writeLine("            char* grown = (char*)elba_malloc(capacity);");
+        try self.writeLine("            memcpy(grown, contents, length);");
+        try self.writeLine("            contents = grown;");
+        try self.writeLine("        }");
+        try self.writeLine("    }");
+        try self.writeLine("    fclose(file);");
+        try self.writeLine("    contents[length] = '\\0';");
+        try self.writeLine("    return contents;");
+        try self.writeLine("}");
+        try self.writeLine("");
+        try self.writeLine("static void elba_write_file(ElbaString path, ElbaString contents) {");
+        try self.writeLine("    FILE* file = fopen(path, \"wb\");");
+        try self.writeLine("    if (!file) { fprintf(stderr, \"Cannot open file for writing: %s\\n\", path); elba_cleanup(); exit(1); }");
+        try self.writeLine("    size_t length = strlen(contents);");
+        try self.writeLine("    if (length > 0 && fwrite(contents, 1, length, file) != length) { fclose(file); fprintf(stderr, \"Failed to write file: %s\\n\", path); elba_cleanup(); exit(1); }");
+        try self.writeLine("    fclose(file);");
+        try self.writeLine("}");
+        try self.writeLine("");
+        try self.writeLine("static ElbaBool elba_file_exists(ElbaString path) {");
+        try self.writeLine("    FILE* file = fopen(path, \"rb\");");
+        try self.writeLine("    if (!file) return false;");
+        try self.writeLine("    fclose(file);");
+        try self.writeLine("    return true;");
+        try self.writeLine("}");
+        try self.writeLine("");
+        try self.writeLine("static ElbaInt elba_run_command(ElbaString command) {");
+        try self.writeLine("    fflush(stdout);");
+        try self.writeLine("    int status = system(command);");
+        try self.writeLine("    if (status == -1) return -1;");
+        try self.writeLine("#ifdef _WIN32");
+        try self.writeLine("    return (ElbaInt)status;");
+        try self.writeLine("#else");
+        try self.writeLine("    if (WIFEXITED(status)) return (ElbaInt)WEXITSTATUS(status);");
+        try self.writeLine("    return -1;");
+        try self.writeLine("#endif");
         try self.writeLine("}");
         try self.writeLine("");
 
@@ -778,6 +851,33 @@ pub const CCodeGen = struct {
                 try self.writeLine("    }");
                 try self.writeLine("    char* result = (char*)elba_malloc(2);");
                 try self.writeLine("    result[0] = str[index];");
+                try self.writeLine("    result[1] = '\\0';");
+                try self.writeLine("    return result;");
+                try self.writeLine("}");
+                try self.writeLine("");
+            }
+
+            if (self.used_builtins.contains("str_byte_at")) {
+                try self.writeLine("static ElbaInt elba_str_byte_at(ElbaString str, ElbaInt index) {");
+                try self.writeLine("    if (index < 0 || index >= (ElbaInt)strlen(str)) {");
+                try self.writeLine("        fprintf(stderr, \"String index out of bounds!\\n\");");
+                try self.writeLine("        elba_cleanup();");
+                try self.writeLine("        exit(1);");
+                try self.writeLine("    }");
+                try self.writeLine("    return (ElbaInt)(unsigned char)str[index];");
+                try self.writeLine("}");
+                try self.writeLine("");
+            }
+
+            if (self.used_builtins.contains("str_from_byte")) {
+                try self.writeLine("static ElbaString elba_str_from_byte(ElbaInt byte) {");
+                try self.writeLine("    if (byte < 0 || byte > 255) {");
+                try self.writeLine("        fprintf(stderr, \"Byte value out of range!\\n\");");
+                try self.writeLine("        elba_cleanup();");
+                try self.writeLine("        exit(1);");
+                try self.writeLine("    }");
+                try self.writeLine("    char* result = (char*)elba_malloc(2);");
+                try self.writeLine("    result[0] = (char)byte;");
                 try self.writeLine("    result[1] = '\\0';");
                 try self.writeLine("    return result;");
                 try self.writeLine("}");
@@ -1543,6 +1643,25 @@ pub const CCodeGen = struct {
                         try self.writeIndent();
                         try self.writeLine("}");
                         try self.writeLine("elba_push_int(0);  // void return");
+                    } else if (std.mem.eql(u8, func_name, "read_file")) {
+                        try self.writeLine("elba_push_string(elba_read_file(elba_pop_string()));");
+                    } else if (std.mem.eql(u8, func_name, "write_file")) {
+                        try self.writeLine("{");
+                        self.indent_level += 1;
+                        try self.writeIndent();
+                        try self.writeLine("ElbaString contents = elba_pop_string();");
+                        try self.writeIndent();
+                        try self.writeLine("ElbaString path = elba_pop_string();");
+                        try self.writeIndent();
+                        try self.writeLine("elba_write_file(path, contents);");
+                        self.indent_level -= 1;
+                        try self.writeIndent();
+                        try self.writeLine("}");
+                        try self.writeLine("elba_push_int(0);  // void return");
+                    } else if (std.mem.eql(u8, func_name, "file_exists")) {
+                        try self.writeLine("elba_push_bool(elba_file_exists(elba_pop_string()));");
+                    } else if (std.mem.eql(u8, func_name, "run_command")) {
+                        try self.writeLine("elba_push_int(elba_run_command(elba_pop_string()));");
                     } else if (std.mem.eql(u8, func_name, "str_len")) {
                         try self.writeLine("elba_push_int(elba_str_len(elba_pop_string()));");
                     } else if (std.mem.eql(u8, func_name, "str_concat")) {
@@ -1856,6 +1975,30 @@ pub const CCodeGen = struct {
                 try self.writeLine("ElbaString str = elba_pop_string();");
                 try self.writeIndent();
                 try self.writeLine("elba_push_string(elba_str_char_at(str, index));");
+                self.indent_level -= 1;
+                try self.writeIndent();
+                try self.writeLine("}");
+            },
+            .string_byte_get => {
+                try self.writeLine("{");
+                self.indent_level += 1;
+                try self.writeIndent();
+                try self.writeLine("ElbaInt index = elba_pop_int();");
+                try self.writeIndent();
+                try self.writeLine("ElbaString str = elba_pop_string();");
+                try self.writeIndent();
+                try self.writeLine("elba_push_int(elba_str_byte_at(str, index));");
+                self.indent_level -= 1;
+                try self.writeIndent();
+                try self.writeLine("}");
+            },
+            .byte_to_string => {
+                try self.writeLine("{");
+                self.indent_level += 1;
+                try self.writeIndent();
+                try self.writeLine("ElbaInt byte = elba_pop_int();");
+                try self.writeIndent();
+                try self.writeLine("elba_push_string(elba_str_from_byte(byte));");
                 self.indent_level -= 1;
                 try self.writeIndent();
                 try self.writeLine("}");

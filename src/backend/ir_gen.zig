@@ -791,14 +791,17 @@ pub const IrGenerator = struct {
 
     fn builtinReturnType(self: *IrGenerator, name: []const u8, arguments: []*Expr) ?ir.ValueType {
         if (std.mem.eql(u8, name, "print") or std.mem.eql(u8, name, "println") or
-            std.mem.eql(u8, name, "exit") or std.mem.eql(u8, name, "assert")) return .void;
+            std.mem.eql(u8, name, "exit") or std.mem.eql(u8, name, "assert") or
+            std.mem.eql(u8, name, "write_file")) return .void;
         if (std.mem.eql(u8, name, "str_len") or std.mem.eql(u8, name, "str_to_int") or
-            std.mem.eql(u8, name, "float_to_int") or std.mem.eql(u8, name, "array_len")) return .int;
+            std.mem.eql(u8, name, "float_to_int") or std.mem.eql(u8, name, "array_len") or
+            std.mem.eql(u8, name, "str_byte_at") or std.mem.eql(u8, name, "run_command")) return .int;
         if (std.mem.eql(u8, name, "str_concat") or std.mem.eql(u8, name, "str_substring") or
             std.mem.eql(u8, name, "str_trim") or std.mem.eql(u8, name, "int_to_str") or
             std.mem.eql(u8, name, "float_to_str") or std.mem.eql(u8, name, "bool_to_str") or
-            std.mem.eql(u8, name, "read_line") or std.mem.eql(u8, name, "str_char_at")) return .string;
-        if (std.mem.eql(u8, name, "str_contains")) return .bool;
+            std.mem.eql(u8, name, "read_line") or std.mem.eql(u8, name, "str_char_at") or
+            std.mem.eql(u8, name, "str_from_byte") or std.mem.eql(u8, name, "read_file")) return .string;
+        if (std.mem.eql(u8, name, "str_contains") or std.mem.eql(u8, name, "file_exists")) return .bool;
         if (std.mem.eql(u8, name, "str_to_float") or std.mem.eql(u8, name, "int_to_float") or
             std.mem.eql(u8, name, "sqrt") or std.mem.eql(u8, name, "floor") or
             std.mem.eql(u8, name, "ceil")) return .float;
@@ -1089,18 +1092,37 @@ pub const IrGenerator = struct {
         return self.builder.string_list.items[index];
     }
 
-    fn isAggregateEqualityType(typ: Type) bool {
+    fn isAggregateEqualityType(self: *IrGenerator, typ: Type) bool {
         return switch (typ) {
-            .array, .user_type, .generic_instance => true,
-            .optional => |inner| isAggregateEqualityType(inner.*),
+            .array => true,
+            // A bare user_type may be an unresolved type parameter (e.g. `T`
+            // inside a generic template); only registered structs are aggregates.
+            .user_type => |name| self.struct_types.contains(name),
+            .generic_instance => |inst| self.struct_types.contains(inst.base_type),
+            // Optionals always take the structural path: it compares payloads
+            // directly instead of relying on tagged-value type descriptors,
+            // which may be unresolved (`T`) for generic field wraps.
+            .optional => true,
             .union_type => |members| blk: {
                 for (members) |member| {
-                    if (isAggregateEqualityType(member)) break :blk true;
+                    if (self.isAggregateEqualityType(member)) break :blk true;
                 }
                 break :blk false;
             },
             else => false,
         };
+    }
+
+    fn isUnresolvedTypeParam(typ: Type, type_params: []const []const u8) bool {
+        const name = switch (typ) {
+            .user_type => |n| n,
+            .generic_param => |n| n,
+            else => return false,
+        };
+        for (type_params) |param| {
+            if (std.mem.eql(u8, param, name)) return true;
+        }
+        return false;
     }
 
     fn runtimeTypeCheckId(typ: Type) i64 {
@@ -1144,7 +1166,7 @@ pub const IrGenerator = struct {
         switch (resolved) {
             .array => |element_type| try self.emitStoredArrayEquality(element_type.*, left_name, right_name, type_params, type_args),
             .user_type, .generic_instance => try self.emitStoredStructEquality(resolved, left_name, right_name),
-            .optional => |inner| if (isAggregateEqualityType(inner.*))
+            .optional => |inner| if (self.isAggregateEqualityType(inner.*) or isUnresolvedTypeParam(inner.*, type_params))
                 try self.emitStoredOptionalEquality(inner.*, left_name, right_name, type_params, type_args)
             else {
                 try self.builder.emitWithString(.load_var, left_name, 0, 0);
@@ -1261,7 +1283,15 @@ pub const IrGenerator = struct {
             try self.builder.emit(.load_const_bool, 0, 0, 0);
             return;
         };
-        const field_types = self.struct_field_types.get(instance.name) orelse &.{};
+        // An unregistered name is an unresolved type parameter (e.g. `T`
+        // inside a generic template): fall back to scalar equality instead
+        // of vacuously comparing zero fields.
+        const field_types = self.struct_field_types.get(instance.name) orelse {
+            try self.builder.emitWithString(.load_var, left_name, 0, 0);
+            try self.builder.emitWithString(.load_var, right_name, 0, 0);
+            try self.builder.emit(.eq, 0, 0, 0);
+            return;
+        };
         const params = self.struct_type_params.get(instance.name) orelse &.{};
 
         var unequal_jumps = try std.ArrayList(usize).initCapacity(self.allocator, field_types.len);
@@ -1857,9 +1887,24 @@ pub const IrGenerator = struct {
             .binary => |binop| {
                 const declared_left_type = self.exprDeclaredType(binop.left);
                 if ((binop.op == .equal or binop.op == .not_equal) and
-                    declared_left_type != null and isAggregateEqualityType(declared_left_type.?))
+                    declared_left_type != null and self.isAggregateEqualityType(declared_left_type.?))
                 {
                     try self.emitAggregateEquality(binop.left, binop.right, declared_left_type.?, binop.op == .not_equal);
+                    return;
+                }
+                // Logical operators short-circuit via conditional jumps: the
+                // right operand is only evaluated when the left operand does
+                // not decide the result.
+                if (binop.op == .logical_and or binop.op == .logical_or) {
+                    try self.genExpr(binop.left);
+                    const short_circuit_jump = self.builder.position();
+                    try self.builder.emit(if (binop.op == .logical_and) .jump_if_false else .jump_if_true, 0, 0, 0);
+                    try self.genExpr(binop.right);
+                    const done_jump = self.builder.position();
+                    try self.builder.emit(.jump, 0, 0, 0);
+                    self.builder.patchJump(short_circuit_jump, self.builder.position());
+                    try self.builder.emit(.load_const_bool, if (binop.op == .logical_and) 0 else 1, 0, 0);
+                    self.builder.patchJump(done_jump, self.builder.position());
                     return;
                 }
                 const operand_types = ir.encodeBinaryTypes(
@@ -1984,6 +2029,17 @@ pub const IrGenerator = struct {
                     try self.genExpr(call.arguments[0]);
                     try self.genExpr(call.arguments[1]);
                     try self.builder.emit(.string_get, 0, 0, 0);
+                    return;
+                }
+                if (std.mem.eql(u8, call.name, "str_byte_at") and call.arguments.len == 2) {
+                    try self.genExpr(call.arguments[0]);
+                    try self.genExpr(call.arguments[1]);
+                    try self.builder.emit(.string_byte_get, 0, 0, 0);
+                    return;
+                }
+                if (std.mem.eql(u8, call.name, "str_from_byte") and call.arguments.len == 1) {
+                    try self.genExpr(call.arguments[0]);
+                    try self.builder.emit(.byte_to_string, 0, 0, 0);
                     return;
                 }
 

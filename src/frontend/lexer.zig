@@ -165,12 +165,35 @@ pub const Lexer = struct {
                 };
             }
 
-            // Numbers (including floats)
+            // Numbers (including floats). Integer literals may use 0x/0b/0o
+            // prefixes; underscores are digit separators and are stripped by
+            // the parser. Base-prefixed literals consume the full alphanumeric
+            // run so invalid digits are reported against the whole literal.
             if (std.ascii.isDigit(c)) {
+                const is_prefixed = c == '0' and self.index + 1 < self.source.len and
+                    (self.source[self.index + 1] == 'x' or self.source[self.index + 1] == 'X' or
+                        self.source[self.index + 1] == 'b' or self.source[self.index + 1] == 'B' or
+                        self.source[self.index + 1] == 'o' or self.source[self.index + 1] == 'O');
+                if (is_prefixed) {
+                    self.index += 2;
+                    while (self.index < self.source.len) {
+                        const ch = self.source[self.index];
+                        if (std.ascii.isAlphanumeric(ch) or ch == '_') {
+                            self.index += 1;
+                        } else {
+                            break;
+                        }
+                    }
+                    return .{
+                        .tag = .number,
+                        .loc = .{ .start = start, .end = self.index },
+                    };
+                }
+
                 var has_dot = false;
                 while (self.index < self.source.len) {
                     const ch = self.source[self.index];
-                    if (std.ascii.isDigit(ch)) {
+                    if (std.ascii.isDigit(ch) or ch == '_') {
                         self.index += 1;
                     } else if (ch == '.' and !has_dot and self.index + 1 < self.source.len and std.ascii.isDigit(self.source[self.index + 1])) {
                         has_dot = true;

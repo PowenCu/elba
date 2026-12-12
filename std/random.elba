@@ -1,0 +1,51 @@
+// Standard Random Library for Elba
+// A small deterministic PRNG (glibc-style LCG with modulus 2^31).
+// Deterministic: the same seed always produces the same sequence,
+// which makes programs using it reproducible and testable. The
+// multiplier keeps state * 1103515245 below i64 overflow.
+//
+//   let rng: Rng = rng_new(42);
+//   println(int_to_str(rng.next_int(100)));   // 0..99
+
+struct Rng {
+    state: int;
+
+    // Next raw value in [0, 2^31).
+    fn next(self: Rng) -> int {
+        self.state = (self.state * 1103515245 + 12345) % 2147483648;
+        if (self.state < 0) {
+            self.state = self.state + 2147483648;
+        }
+        return self.state;
+    }
+
+    // Integer in [0, bound). Bound must be positive.
+    fn next_int(self: Rng, bound: int) -> int {
+        return self.next() % bound;
+    }
+
+    // Integer in [min, max] inclusive.
+    fn next_range(self: Rng, min: int, max: int) -> int {
+        return min + self.next() % (max - min + 1);
+    }
+
+    fn next_bool(self: Rng) -> bool {
+        return self.next() % 2 == 0;
+    }
+
+    // Float in [0.0, 1.0).
+    fn next_float(self: Rng) -> float {
+        return int_to_float(self.next()) / 2147483648.0;
+    }
+}
+
+fn rng_new(seed: int) -> Rng {
+    let s: int = seed % 2147483648;
+    if (s < 0) {
+        s = s + 2147483648;
+    }
+    if (s == 0) {
+        s = 1;
+    }
+    return Rng { state: s };
+}

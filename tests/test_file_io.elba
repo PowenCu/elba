@@ -1,0 +1,24 @@
+// File I/O builtins: write_file, read_file, file_exists
+// Uses a scratch file in the working directory (see .gitignore).
+
+const path: str = "test_file_io_scratch.txt";
+
+write_file(path, "line one\nline two\n");
+println(bool_to_str(file_exists(path)));
+println(bool_to_str(file_exists("elba_definitely_missing_file_12345.txt")));
+
+const content: str = read_file(path);
+println(int_to_str(str_len(content)));
+println(str_substring(content, 0, 8));
+println(content[9]);
+
+// Overwrite truncates
+write_file(path, "x");
+const again: str = read_file(path);
+println(int_to_str(str_len(again)));
+println(again);
+
+// Empty file round-trips
+write_file(path, "");
+println(int_to_str(str_len(read_file(path))));
+println(bool_to_str(file_exists(path)));

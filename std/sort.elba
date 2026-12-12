@@ -1,0 +1,201 @@
+// Standard Sorting Library for Elba
+// Quicksort (functional: inputs are not modified) and binary search
+// for the built-in scalar element types. Generic comparators are not
+// supported yet, so sorting is provided per element type.
+
+// ---------------------------------------------------------------------------
+// int
+// ---------------------------------------------------------------------------
+
+fn sort_ints(xs: []int) -> []int {
+    if (array_len(xs) <= 1) {
+        return xs;
+    }
+    const pivot: int = xs[array_len(xs) / 2];
+    let less: []int = [];
+    let equal: []int = [];
+    let greater: []int = [];
+    for (x in xs) {
+        if (x < pivot) {
+            less = array_push(less, x);
+        } else if (x > pivot) {
+            greater = array_push(greater, x);
+        } else {
+            equal = array_push(equal, x);
+        }
+    }
+    let out: []int = sort_ints(less);
+    for (x in equal) {
+        out = array_push(out, x);
+    }
+    for (x in sort_ints(greater)) {
+        out = array_push(out, x);
+    }
+    out
+}
+
+// Index of value in a sorted array, or -1 when absent.
+fn binary_search_ints(xs: []int, value: int) -> int {
+    let lo: int = 0;
+    let hi: int = array_len(xs) - 1;
+    while (lo <= hi) {
+        const mid: int = (lo + hi) / 2;
+        if (xs[mid] == value) {
+            return mid;
+        }
+        if (xs[mid] < value) {
+            lo = mid + 1;
+        } else {
+            hi = mid - 1;
+        }
+    }
+    return 0 - 1;
+}
+
+fn contains_int(xs: []int, value: int) -> bool {
+    return binary_search_ints(xs, value) >= 0;
+}
+
+fn min_int(xs: []int) -> int {
+    let best: int = xs[0];
+    for (x in xs) {
+        if (x < best) {
+            best = x;
+        }
+    }
+    best
+}
+
+fn max_int(xs: []int) -> int {
+    let best: int = xs[0];
+    for (x in xs) {
+        if (x > best) {
+            best = x;
+        }
+    }
+    best
+}
+
+// ---------------------------------------------------------------------------
+// float
+// ---------------------------------------------------------------------------
+
+fn sort_floats(xs: []float) -> []float {
+    if (array_len(xs) <= 1) {
+        return xs;
+    }
+    const pivot: float = xs[array_len(xs) / 2];
+    let less: []float = [];
+    let equal: []float = [];
+    let greater: []float = [];
+    for (x in xs) {
+        if (x < pivot) {
+            less = array_push(less, x);
+        } else if (x > pivot) {
+            greater = array_push(greater, x);
+        } else {
+            equal = array_push(equal, x);
+        }
+    }
+    let out: []float = sort_floats(less);
+    for (x in equal) {
+        out = array_push(out, x);
+    }
+    for (x in sort_floats(greater)) {
+        out = array_push(out, x);
+    }
+    out
+}
+
+fn min_float(xs: []float) -> float {
+    let best: float = xs[0];
+    for (x in xs) {
+        if (x < best) {
+            best = x;
+        }
+    }
+    best
+}
+
+fn max_float(xs: []float) -> float {
+    let best: float = xs[0];
+    for (x in xs) {
+        if (x > best) {
+            best = x;
+        }
+    }
+    best
+}
+
+// ---------------------------------------------------------------------------
+// str (byte-wise lexicographic order, via the compare() helper below)
+// ---------------------------------------------------------------------------
+
+// Lexicographic byte comparison: -1 when a < b, 0 when equal, 1 when a > b.
+fn str_compare(a: str, b: str) -> int {
+    let i: int = 0;
+    while (i < str_len(a) && i < str_len(b)) {
+        const ba: int = str_byte_at(a, i);
+        const bb: int = str_byte_at(b, i);
+        if (ba < bb) {
+            return 0 - 1;
+        }
+        if (ba > bb) {
+            return 1;
+        }
+        i += 1;
+    }
+    if (str_len(a) < str_len(b)) {
+        return 0 - 1;
+    }
+    if (str_len(a) > str_len(b)) {
+        return 1;
+    }
+    0
+}
+
+fn sort_strs(xs: []str) -> []str {
+    if (array_len(xs) <= 1) {
+        return xs;
+    }
+    const pivot: str = xs[array_len(xs) / 2];
+    let less: []str = [];
+    let equal: []str = [];
+    let greater: []str = [];
+    for (x in xs) {
+        const cmp: int = str_compare(x, pivot);
+        if (cmp < 0) {
+            less = array_push(less, x);
+        } else if (cmp > 0) {
+            greater = array_push(greater, x);
+        } else {
+            equal = array_push(equal, x);
+        }
+    }
+    let out: []str = sort_strs(less);
+    for (x in equal) {
+        out = array_push(out, x);
+    }
+    for (x in sort_strs(greater)) {
+        out = array_push(out, x);
+    }
+    out
+}
+
+fn binary_search_strs(xs: []str, value: str) -> int {
+    let lo: int = 0;
+    let hi: int = array_len(xs) - 1;
+    while (lo <= hi) {
+        const mid: int = (lo + hi) / 2;
+        const cmp: int = str_compare(xs[mid], value);
+        if (cmp == 0) {
+            return mid;
+        }
+        if (cmp < 0) {
+            lo = mid + 1;
+        } else {
+            hi = mid - 1;
+        }
+    }
+    return 0 - 1;
+}

@@ -1,0 +1,37 @@
+// Byte-level string access for lexer-style character classification
+
+fn is_digit(c: str) -> bool {
+    const b: int = str_byte_at(c, 0);
+    return b >= 48 && b <= 57;
+}
+
+fn is_alpha(c: str) -> bool {
+    const b: int = str_byte_at(c, 0);
+    return (b >= 65 && b <= 90) || (b >= 97 && b <= 122);
+}
+
+fn to_upper(c: str) -> str {
+    const b: int = str_byte_at(c, 0);
+    if (b >= 97 && b <= 122) {
+        return str_from_byte(b - 32);
+    }
+    return c;
+}
+
+println(bool_to_str(is_digit("5")));
+println(bool_to_str(is_digit("x")));
+println(bool_to_str(is_alpha("Q")));
+println(bool_to_str(is_alpha("7")));
+println(to_upper("a"));
+println(to_upper("Z"));
+println(int_to_str(str_byte_at("A", 0)));
+println(str_from_byte(66));
+println(int_to_str(str_byte_at(str_from_byte(200), 0)));
+
+// Byte values round-trip through strings built from bytes
+let built: str = "";
+for (b in [72, 105, 33]) {
+    built = str_concat(built, str_from_byte(b));
+}
+println(built);
+println(int_to_str(str_len(built)));

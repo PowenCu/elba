@@ -1,0 +1,6 @@
+// run_command executes a shell command and returns its exit code.
+// The commands used here behave the same under cmd (Windows) and sh (POSIX).
+
+println(int_to_str(run_command("echo hello from command")));
+println(int_to_str(run_command("exit 0")));
+println(int_to_str(run_command("exit 3")));

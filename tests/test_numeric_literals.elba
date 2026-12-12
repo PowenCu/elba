@@ -1,0 +1,21 @@
+// Hex, binary, and octal integer literals with underscore separators
+
+println(int_to_str(0xff));
+println(int_to_str(0xFF));
+println(int_to_str(0xDEAD_BEEF & 0xffff));
+println(int_to_str(0b1010));
+println(int_to_str(0b1111_1111));
+println(int_to_str(0o17));
+println(int_to_str(0o777 & 0xff));
+println(int_to_str(1_000_000));
+println(int_to_str(0x10 + 0b10 + 0o10));
+println(float_to_str(1_000.5));
+
+const m: int = match (255) {
+    0xff => 1,
+    _ => 0,
+};
+println(int_to_str(m));
+
+const neg: int = -0x10;
+println(int_to_str(neg));

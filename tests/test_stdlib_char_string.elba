@@ -1,0 +1,46 @@
+// Standard library: char and string extensions
+
+take "../std/char.elba";
+take "../std/string.elba";
+
+// char
+println(bool_to_str(is_digit("5")));
+println(bool_to_str(is_digit("x")));
+println(bool_to_str(is_alpha("Q")));
+println(bool_to_str(is_alpha("7")));
+println(bool_to_str(is_alnum("7")));
+println(bool_to_str(is_space(" ")));
+println(bool_to_str(is_space("a")));
+println(bool_to_str(is_hex_digit("F")));
+println(bool_to_str(is_hex_digit("g")));
+println(to_upper("a"));
+println(to_lower("Z"));
+println(to_upper("5"));
+println(int_to_str(digit_value("9")));
+println(int_to_str(digit_value("f")));
+println(int_to_str(digit_value("x")));
+println(from_digit(12));
+println(from_digit(99));
+
+// string
+println(join(["a", "b", "c"], "-"));
+println(join([], "-"));
+println(join(["only"], "-"));
+println(replace("hello world hello", "hello", "hi"));
+println(replace("aaa", "aa", "b"));
+println(replace("unchanged", "", "x"));
+println(int_to_str(count_substr("ababab", "ab")));
+println(int_to_str(count_substr("aaaa", "aa")));
+println(reverse("abcde"));
+println(int_to_str(compare("abc", "abd")));
+println(int_to_str(compare("abd", "abc")));
+println(int_to_str(compare("abc", "abc")));
+println(int_to_str(compare("ab", "abc")));
+println(to_upper_str("Hello, World!"));
+println(to_lower_str("Hello, World!"));
+const lines: []str = split_lines("one\ntwo\nthree\n");
+println(int_to_str(array_len(lines)));
+println(lines[1]);
+const crlf: []str = split_lines("a\r\nb\r\n");
+println(crlf[0]);
+println(int_to_str(array_len(crlf)));

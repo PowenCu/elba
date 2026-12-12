@@ -1,0 +1,350 @@
+// Standard Collections Library for Elba
+// Generic containers built on arrays. Methods mutate in place where noted;
+// free functions are functional (they return new values).
+//
+//   let v: Vec<int> = Vec<int> { items: [] };
+//   v.push(10);
+//   v.push(20);
+//   println(int_to_str(v.len()));   // 2
+//
+// Generic free functions need explicit type arguments at the call site,
+// e.g. vec_from_array<int>([1, 2, 3]).
+
+// ---------------------------------------------------------------------------
+// Vec<T>: a growable array with convenience operations.
+// ---------------------------------------------------------------------------
+
+struct Vec<T> {
+    items: []T;
+
+    fn len(self: Vec<T>) -> int {
+        return array_len(self.items);
+    }
+
+    fn is_empty(self: Vec<T>) -> bool {
+        return array_len(self.items) == 0;
+    }
+
+    fn push(self: Vec<T>, value: T) -> unit {
+        self.items = array_push(self.items, value);
+    }
+
+    fn pop(self: Vec<T>) -> T {
+        const last: T = self.items[array_len(self.items) - 1];
+        self.items = array_pop(self.items);
+        return last;
+    }
+
+    fn get(self: Vec<T>, index: int) -> T {
+        return self.items[index];
+    }
+
+    fn set(self: Vec<T>, index: int, value: T) -> unit {
+        self.items[index] = value;
+    }
+
+    fn first(self: Vec<T>) -> T {
+        return self.items[0];
+    }
+
+    fn last(self: Vec<T>) -> T {
+        return self.items[array_len(self.items) - 1];
+    }
+
+    fn clear(self: Vec<T>) -> unit {
+        self.items = [];
+    }
+
+    fn contains(self: Vec<T>, value: T) -> bool {
+        return self.index_of(value) >= 0;
+    }
+
+    fn index_of(self: Vec<T>, value: T) -> int {
+        for (i in 0..array_len(self.items)) {
+            if (self.items[i] == value) {
+                return i;
+            }
+        }
+        return 0 - 1;
+    }
+
+    fn insert_at(self: Vec<T>, index: int, value: T) -> unit {
+        let out: []T = [];
+        for (i in 0..array_len(self.items)) {
+            if (i == index) {
+                out = array_push(out, value);
+            }
+            out = array_push(out, self.items[i]);
+        }
+        if (index >= array_len(self.items)) {
+            out = array_push(out, value);
+        }
+        self.items = out;
+    }
+
+    fn remove_at(self: Vec<T>, index: int) -> T {
+        const removed: T = self.items[index];
+        let out: []T = [];
+        for (i in 0..array_len(self.items)) {
+            if (i != index) {
+                out = array_push(out, self.items[i]);
+            }
+        }
+        self.items = out;
+        return removed;
+    }
+
+    fn reverse(self: Vec<T>) -> unit {
+        let out: []T = [];
+        let i: int = array_len(self.items) - 1;
+        while (i >= 0) {
+            out = array_push(out, self.items[i]);
+            i -= 1;
+        }
+        self.items = out;
+    }
+
+    fn slice(self: Vec<T>, start: int, end: int) -> Vec<T> {
+        return Vec<T> { items: array_slice(self.items, start, end) };
+    }
+
+    fn to_array(self: Vec<T>) -> []T {
+        return self.items;
+    }
+}
+
+fn vec_from_array<T>(items: []T) -> Vec<T> {
+    return Vec<T> { items: items };
+}
+
+fn vec_new<T>() -> Vec<T> {
+    return Vec<T> { items: [] };
+}
+
+// ---------------------------------------------------------------------------
+// Stack<T>: last-in, first-out.
+// ---------------------------------------------------------------------------
+
+struct Stack<T> {
+    items: []T;
+
+    fn len(self: Stack<T>) -> int {
+        return array_len(self.items);
+    }
+
+    fn is_empty(self: Stack<T>) -> bool {
+        return array_len(self.items) == 0;
+    }
+
+    fn push(self: Stack<T>, value: T) -> unit {
+        self.items = array_push(self.items, value);
+    }
+
+    fn pop(self: Stack<T>) -> T {
+        const top: T = self.items[array_len(self.items) - 1];
+        self.items = array_pop(self.items);
+        return top;
+    }
+
+    fn peek(self: Stack<T>) -> T {
+        return self.items[array_len(self.items) - 1];
+    }
+
+    fn clear(self: Stack<T>) -> unit {
+        self.items = [];
+    }
+}
+
+fn stack_new<T>() -> Stack<T> {
+    return Stack<T> { items: [] };
+}
+
+// ---------------------------------------------------------------------------
+// Queue<T>: first-in, first-out. Backed by an array plus a head index;
+// dequeueing past the end resets the storage.
+// ---------------------------------------------------------------------------
+
+struct Queue<T> {
+    items: []T;
+    head: int;
+
+    fn len(self: Queue<T>) -> int {
+        return array_len(self.items) - self.head;
+    }
+
+    fn is_empty(self: Queue<T>) -> bool {
+        return self.len() == 0;
+    }
+
+    fn enqueue(self: Queue<T>, value: T) -> unit {
+        self.items = array_push(self.items, value);
+    }
+
+    fn dequeue(self: Queue<T>) -> T {
+        const value: T = self.items[self.head];
+        self.head += 1;
+        if (self.head >= array_len(self.items)) {
+            self.items = [];
+            self.head = 0;
+        }
+        return value;
+    }
+
+    fn front(self: Queue<T>) -> T {
+        return self.items[self.head];
+    }
+
+    fn clear(self: Queue<T>) -> unit {
+        self.items = [];
+        self.head = 0;
+    }
+}
+
+fn queue_new<T>() -> Queue<T> {
+    return Queue<T> { items: []; head: 0 };
+}
+
+// ---------------------------------------------------------------------------
+// Map<K, V>: key/value pairs in parallel arrays (linear search).
+// Keys are compared with ==, so they must be a comparable type
+// (int, float, str, bool, arrays, or structs).
+// ---------------------------------------------------------------------------
+
+struct Map<K, V> {
+    keys: []K;
+    vals: []V;
+
+    fn len(self: Map<K, V>) -> int {
+        return array_len(self.keys);
+    }
+
+    fn is_empty(self: Map<K, V>) -> bool {
+        return array_len(self.keys) == 0;
+    }
+
+    fn index_of_key(self: Map<K, V>, key: K) -> int {
+        for (i in 0..array_len(self.keys)) {
+            if (self.keys[i] == key) {
+                return i;
+            }
+        }
+        return 0 - 1;
+    }
+
+    fn has(self: Map<K, V>, key: K) -> bool {
+        return self.index_of_key(key) >= 0;
+    }
+
+    fn get(self: Map<K, V>, key: K) -> V? {
+        const index: int = self.index_of_key(key);
+        if (index < 0) {
+            return null;
+        }
+        return self.vals[index];
+    }
+
+    fn set(self: Map<K, V>, key: K, value: V) -> unit {
+        const index: int = self.index_of_key(key);
+        if (index >= 0) {
+            self.vals[index] = value;
+            return;
+        }
+        self.keys = array_push(self.keys, key);
+        self.vals = array_push(self.vals, value);
+    }
+
+    fn remove(self: Map<K, V>, key: K) -> bool {
+        const index: int = self.index_of_key(key);
+        if (index < 0) {
+            return false;
+        }
+        let new_keys: []K = [];
+        let new_vals: []V = [];
+        for (i in 0..array_len(self.keys)) {
+            if (i != index) {
+                new_keys = array_push(new_keys, self.keys[i]);
+                new_vals = array_push(new_vals, self.vals[i]);
+            }
+        }
+        self.keys = new_keys;
+        self.vals = new_vals;
+        return true;
+    }
+
+    fn keys(self: Map<K, V>) -> []K {
+        return self.keys;
+    }
+
+    fn values(self: Map<K, V>) -> []V {
+        return self.vals;
+    }
+
+    fn clear(self: Map<K, V>) -> unit {
+        self.keys = [];
+        self.vals = [];
+    }
+}
+
+fn map_new<K, V>() -> Map<K, V> {
+    return Map<K, V> { keys: []; vals: [] };
+}
+
+// ---------------------------------------------------------------------------
+// Set<T>: unique elements in insertion order (linear search).
+// ---------------------------------------------------------------------------
+
+struct Set<T> {
+    items: []T;
+
+    fn len(self: Set<T>) -> int {
+        return array_len(self.items);
+    }
+
+    fn is_empty(self: Set<T>) -> bool {
+        return array_len(self.items) == 0;
+    }
+
+    fn contains(self: Set<T>, value: T) -> bool {
+        for (item in self.items) {
+            if (item == value) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    // Returns true when the value was newly added.
+    fn add(self: Set<T>, value: T) -> bool {
+        if (self.contains(value)) {
+            return false;
+        }
+        self.items = array_push(self.items, value);
+        return true;
+    }
+
+    fn remove(self: Set<T>, value: T) -> bool {
+        let out: []T = [];
+        let removed: bool = false;
+        for (item in self.items) {
+            if (item == value) {
+                removed = true;
+            } else {
+                out = array_push(out, item);
+            }
+        }
+        self.items = out;
+        return removed;
+    }
+
+    fn clear(self: Set<T>) -> unit {
+        self.items = [];
+    }
+
+    fn to_array(self: Set<T>) -> []T {
+        return self.items;
+    }
+}
+
+fn set_new<T>() -> Set<T> {
+    return Set<T> { items: [] };
+}
