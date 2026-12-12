@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- 📍 **AST Source Spans**
+  - Every expression and statement node now carries a source span populated by the parser; typechecker diagnostics report precise ranges (used by the language server for accurate squiggles)
+- ✨ **`elba fmt` Formatter**
+  - `elba fmt <file>` formats a source file in place: 4-space brace indentation, trailing-whitespace trimming, single trailing newline; comments and literals preserved
+
 ## [0.4.0] - 2026-12-12
 
 ### Added

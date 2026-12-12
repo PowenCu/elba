@@ -22,6 +22,7 @@ This file separates working language behavior from syntax or IR operations that 
 - `async fn` declarations returning `Future<T>`, `await` inside async functions (and at top level), and `is Future<T>` checks; async calls execute eagerly and `await` unwraps the completed future
 - Short-circuit `&&`/`||` evaluation in the AST and IR backends (native backends lower through the same IR), so guard patterns such as `i < len && arr[i] == x` do not evaluate the right operand when the left decides the result
 - Standard library modules in `std/`: `collections.elba` (generic `Vec<T>`, `Stack<T>`, `Queue<T>`, `Map<K, V>`, `Set<T>`), `char.elba` (ASCII classification/conversion), `string.elba` (`join`, `replace`, `count_substr`, `reverse`, `compare`, case conversion, `split_lines`), `sort.elba` (quicksort/binary search for `int`/`float`/`str`), `path.elba` (basename/dirname/extension/join), `io.elba` (line-based file/stdin helpers), `os.elba` (argument/command helpers), `random.elba` (deterministic seeded `Rng`), and `math.elba` (`pow_int`, `gcd`, `lcm`, `factorial`, `clamp_int`, `isqrt`)
+- AST source spans on every expression/statement node (parser-populated), with span-aware typechecker diagnostics; `elba fmt <file>` line-based formatter (brace indentation, trailing-whitespace trim, comments preserved)
 
 The full AST test corpus also has matching IR-interpreter output. Native C/LLVM parity is enforced for the programs in `examples/`.
 
