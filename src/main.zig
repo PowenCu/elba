@@ -20,6 +20,7 @@ const ErrorReporter = @import("utils/error_reporter.zig").ErrorReporter;
 const cli = @import("utils/cli.zig");
 const repl = @import("utils/repl.zig");
 const benchmark = @import("utils/benchmark.zig");
+const formatter = @import("utils/formatter.zig");
 
 fn readFileAlloc(allocator: std.mem.Allocator, io: std.Io, path: []const u8) ![]u8 {
     const file = try std.Io.Dir.cwd().openFile(io, path, .{});
@@ -178,6 +179,22 @@ pub fn main(init: std.process.Init) !void {
         .benchmark => {
             var bench = benchmark.Benchmark.init(allocator, init.io);
             try bench.runSuite();
+            return;
+        },
+        .fmt => {
+            const file_path = options.file_path orelse {
+                std.debug.print("Error: No input file specified for fmt\n", .{});
+                cli.printHelp();
+                return;
+            };
+            const source = try readFileAlloc(allocator, init.io, file_path);
+            defer allocator.free(source);
+            const formatted = try formatter.formatSource(allocator, source);
+            defer allocator.free(formatted);
+            try writeFile(init.io, file_path, formatted);
+            if (options.verbose) {
+                std.debug.print("Formatted {s}\n", .{file_path});
+            }
             return;
         },
         .compile => {

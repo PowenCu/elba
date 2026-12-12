@@ -6,6 +6,7 @@ pub const Command = enum {
     check, // Type check only
     compile, // Compile to IR
     benchmark, // Run benchmarks
+    fmt, // Format a file in place
     help, // Show help
     version, // Show version
 };
@@ -122,6 +123,11 @@ pub fn parseArgs(allocator: std.mem.Allocator, args: []const [:0]const u8) !Opti
         } else if (std.mem.eql(u8, arg, "benchmark")) {
             options.command = .benchmark;
             return options;
+        } else if (std.mem.eql(u8, arg, "fmt")) {
+            options.command = .fmt;
+            // Next positional (if any) is the file to format; handled by
+            // the generic positional logic below on later iterations.
+            continue;
         } else if (arg[0] == '-') {
             std.debug.print("Unknown option: {s}\n", .{arg});
             options.command = .help;
@@ -130,7 +136,7 @@ pub fn parseArgs(allocator: std.mem.Allocator, args: []const [:0]const u8) !Opti
             // The first positional argument is the program file.
             options.file_path = try allocator.dupe(u8, arg);
             // Only set to run if no other command was specified
-            if (options.command != .compile and options.command != .check) {
+            if (options.command != .compile and options.command != .check and options.command != .fmt) {
                 options.command = .run;
             }
         } else {
@@ -161,12 +167,14 @@ pub fn printHelp() void {
         \\    elba [OPTIONS] <file>
         \\    elba repl
         \\    elba benchmark
+        \\    elba fmt <file>
         \\    elba --help
         \\
         \\COMMANDS:
         \\    <file>              Run an Elba source file
         \\    repl                Start interactive REPL mode
         \\    benchmark           Run performance benchmarks
+        \\    fmt <file>          Format a source file in place
         \\
         \\OPTIONS:
         \\    -h, --help          Show this help message
@@ -197,6 +205,7 @@ pub fn printHelp() void {
         \\    elba --compile -o output.elbr program.elba   Compile to file
         \\    elba repl                              Start REPL
         \\    elba benchmark                         Run benchmarks
+        \\    elba fmt program.elba                  Format a file in place
         \\    elba --verbose program.elba            Run with verbose output
         \\
         \\For more information, visit: https://github.com/powencu/elba
