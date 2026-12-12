@@ -357,6 +357,15 @@ pub fn build(b: *std.Build) void {
     // });
 
     // We will also create a module for our other entry point, 'main.zig'.
+    // Shared frontend module (lexer/parser/typechecker/AST) so tools such as
+    // the ELS language server can depend on the frontend without pulling in
+    // the backends or LLVM.
+    const frontend_mod = b.createModule(.{
+        .root_source_file = b.path("src/frontend.zig"),
+        .target = target,
+        .optimize = optimize,
+    });
+
     const exe_mod = b.createModule(.{
         // `root_source_file` is the Zig "entry point" of the module. If a module
         // only contains e.g. external object files, you can make this `null`.
@@ -366,6 +375,7 @@ pub fn build(b: *std.Build) void {
         .target = target,
         .optimize = optimize,
     });
+    exe_mod.addImport("elba_frontend", frontend_mod);
     const build_options = b.addOptions();
     build_options.addOption(
         []const u8,
@@ -438,6 +448,15 @@ pub fn build(b: *std.Build) void {
     // });
 
     // const run_lib_unit_tests = b.addRunArtifact(lib_unit_tests);
+
+    // Expose the frontend as a named module so dependent packages (e.g. the
+    // ELS language server) can import it via `b.dependency("elba", ...)`
+    // and `dep.module("elba_frontend")`.
+    _ = b.addModule("elba_frontend", .{
+        .root_source_file = b.path("src/frontend.zig"),
+        .target = target,
+        .optimize = optimize,
+    });
 
     const frontend_test_mod = b.createModule(.{
         .root_source_file = b.path("src/frontend_tests.zig"),

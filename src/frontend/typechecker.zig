@@ -1,4 +1,25 @@
 const std = @import("std");
+
+/// When true, typechecker diagnostics are suppressed. Tools that own their
+/// own output channel (e.g. the ELS language server, which must keep stdout
+/// clean for JSON-RPC) set this and surface errors themselves.
+pub var suppress_diagnostics: bool = false;
+
+/// Optional sink for formatted diagnostic messages. When set, every
+/// diagnostic is also delivered here (in addition to printing, unless
+/// suppressed). Used by the language server to collect precise messages.
+pub var diagnostic_sink: ?*const fn (message: []const u8) void = null;
+
+fn diagPrint(comptime fmt: []const u8, args: anytype) void {
+    if (diagnostic_sink) |sink| {
+        var buf: [1024]u8 = undefined;
+        const msg = std.fmt.bufPrint(&buf, fmt, args) catch fmt;
+        sink(msg);
+    }
+    if (suppress_diagnostics) return;
+    std.debug.print(fmt, args);
+}
+
 const Expr = @import("ast.zig").Expr;
 const Stmt = @import("ast.zig").Stmt;
 const Type = @import("ast.zig").Type;
@@ -671,7 +692,7 @@ fn checkArrayLiteralAgainstType(value: *const Expr, expected_type: Type, env: *T
         {
             var expected_buf: [256]u8 = undefined;
             var actual_buf: [256]u8 = undefined;
-            std.debug.print(
+            diagPrint(
                 "Type error: Array element {d} expects '{s}' but got '{s}'\n",
                 .{ index, typeToString(expected_element, &expected_buf), typeToString(actual_type, &actual_buf) },
             );
@@ -719,7 +740,7 @@ fn inferExprWithExpected(expr: *const Expr, expected_type: Type, env: *TypeEnvir
             .if_expr => |if_expr| {
                 const condition_type = try inferExpr(if_expr.condition, env);
                 if (condition_type != .bool) {
-                    std.debug.print("Type error: If condition must be bool\n", .{});
+                    diagPrint("Type error: If condition must be bool\n", .{});
                     return error.TypeError;
                 }
                 const then_type = try inferExprWithExpected(if_expr.then_block, resolved_expected, env);
@@ -728,7 +749,7 @@ fn inferExprWithExpected(expr: *const Expr, expected_type: Type, env: *TypeEnvir
                 if (!isTypeCompatible(then_type, resolved_expected) or
                     !isTypeCompatible(else_type, resolved_expected))
                 {
-                    std.debug.print("Type error: If branch does not satisfy the expected array-containing type\n", .{});
+                    diagPrint("Type error: If branch does not satisfy the expected array-containing type\n", .{});
                     return error.TypeError;
                 }
                 return resolved_expected;
@@ -763,7 +784,7 @@ fn inferExprWithExpected(expr: *const Expr, expected_type: Type, env: *TypeEnvir
                     }
                     const arm_type = try inferExprWithExpected(arm.body, resolved_expected, &arm_env);
                     if (!isTypeCompatible(arm_type, resolved_expected)) {
-                        std.debug.print("Type error: Match arm does not satisfy the expected array type\n", .{});
+                        diagPrint("Type error: Match arm does not satisfy the expected array type\n", .{});
                         return error.TypeError;
                     }
                 }
@@ -799,19 +820,19 @@ fn checkFunctionArgument(arg_type: Type) error{TypeError}!void {
     const resolved = arg_type;
     if (resolved == .function) {
         if (!resolved.function.top_level) {
-            std.debug.print("Type error: Only top-level functions can be passed as arguments\n", .{});
+            diagPrint("Type error: Only top-level functions can be passed as arguments\n", .{});
             return error.TypeError;
         }
         return;
     }
-    std.debug.print("Type error: Aggregates containing function values cannot be passed as arguments\n", .{});
+    diagPrint("Type error: Aggregates containing function values cannot be passed as arguments\n", .{});
     return error.TypeError;
 }
 
 fn checkFunctionValueStorage(name: []const u8, value: *const Expr, typ: Type) error{TypeError}!void {
     const direct_local_alias = typ == .function and value.* == .variable;
     if (containsFunctionType(typ) and !direct_local_alias) {
-        std.debug.print(
+        diagPrint(
             "Type error: Function values may only be stored directly in local aliases (variable '{s}')\n",
             .{name},
         );
@@ -853,7 +874,7 @@ fn checkVarDecl(name: []const u8, value: *const Expr, type_annotation: ?Type, mu
         }
         var buf1: [256]u8 = undefined;
         var buf2: [256]u8 = undefined;
-        std.debug.print("Type error: Variable '{s}' declared as '{s}' but initialized with '{s}'\n", .{ name, typeToString(resolved_type, &buf1), typeToString(value_type, &buf2) });
+        diagPrint("Type error: Variable '{s}' declared as '{s}' but initialized with '{s}'\n", .{ name, typeToString(resolved_type, &buf1), typeToString(value_type, &buf2) });
         return error.TypeError;
     } else {
         // No type annotation, use inferred type
@@ -922,7 +943,7 @@ pub fn checkStmt(stmt: *const Stmt, env: *TypeEnvironment) error{ TypeError, Und
                 const converted_return = convertToGenericType(decl.return_type, decl.type_params);
 
                 if (containsFunctionType(converted_return)) {
-                    std.debug.print("Type error: Function '{s}' cannot return a function value\n", .{decl.name});
+                    diagPrint("Type error: Function '{s}' cannot return a function value\n", .{decl.name});
                     return error.TypeError;
                 }
 
@@ -959,7 +980,7 @@ pub fn checkStmt(stmt: *const Stmt, env: *TypeEnvironment) error{ TypeError, Und
 
             // Functions cannot return function values yet.
             if (containsFunctionType(resolved_return_type)) {
-                std.debug.print("Type error: Function '{s}' cannot return a function value\n", .{decl.name});
+                diagPrint("Type error: Function '{s}' cannot return a function value\n", .{decl.name});
                 return error.TypeError;
             }
 
@@ -999,7 +1020,7 @@ pub fn checkStmt(stmt: *const Stmt, env: *TypeEnvironment) error{ TypeError, Und
             if (!isTypeCompatible(body_type, resolved_return_type) and !expressionAlwaysReturns(decl.body)) {
                 var buf1: [256]u8 = undefined;
                 var buf2: [256]u8 = undefined;
-                std.debug.print("Type error: Function '{s}' declared to return '{s}' but body returns '{s}'\n", .{ decl.name, typeToString(resolved_return_type, &buf1), typeToString(body_type, &buf2) });
+                diagPrint("Type error: Function '{s}' declared to return '{s}' but body returns '{s}'\n", .{ decl.name, typeToString(resolved_return_type, &buf1), typeToString(body_type, &buf2) });
                 return error.TypeError;
             }
         },
@@ -1055,7 +1076,7 @@ pub fn checkStmt(stmt: *const Stmt, env: *TypeEnvironment) error{ TypeError, Und
             for (decl.methods) |method| {
                 // Validate method: first parameter must be 'self'
                 if (method.parameters.len == 0 or !std.mem.eql(u8, method.parameters[0].name, "self")) {
-                    std.debug.print("Type error: Method '{s}' must have 'self' as first parameter\n", .{method.name});
+                    diagPrint("Type error: Method '{s}' must have 'self' as first parameter\n", .{method.name});
                     return error.TypeError;
                 }
 
@@ -1083,7 +1104,7 @@ pub fn checkStmt(stmt: *const Stmt, env: *TypeEnvironment) error{ TypeError, Und
                 if (!isTypeCompatible(body_type, method.return_type) and !expressionAlwaysReturns(method.body)) {
                     var buf1: [256]u8 = undefined;
                     var buf2: [256]u8 = undefined;
-                    std.debug.print("Type error: Method '{s}' declared to return '{s}' but body returns '{s}'\n", .{ method.name, typeToString(method.return_type, &buf1), typeToString(body_type, &buf2) });
+                    diagPrint("Type error: Method '{s}' declared to return '{s}' but body returns '{s}'\n", .{ method.name, typeToString(method.return_type, &buf1), typeToString(body_type, &buf2) });
                     return error.TypeError;
                 }
 
@@ -1098,7 +1119,7 @@ pub fn checkStmt(stmt: *const Stmt, env: *TypeEnvironment) error{ TypeError, Und
         },
         .return_stmt => |maybe_expr| {
             const expected_type = env.expected_return_type orelse {
-                std.debug.print("Type error: 'return' can only be used inside a function or method\n", .{});
+                diagPrint("Type error: 'return' can only be used inside a function or method\n", .{});
                 return error.TypeError;
             };
 
@@ -1107,7 +1128,7 @@ pub fn checkStmt(stmt: *const Stmt, env: *TypeEnvironment) error{ TypeError, Und
                 if (!isTypeCompatible(actual_type, expected_type)) {
                     var expected_buf: [256]u8 = undefined;
                     var actual_buf: [256]u8 = undefined;
-                    std.debug.print(
+                    diagPrint(
                         "Type error: Return expects '{s}' but got '{s}'\n",
                         .{ typeToString(expected_type, &expected_buf), typeToString(actual_type, &actual_buf) },
                     );
@@ -1115,19 +1136,19 @@ pub fn checkStmt(stmt: *const Stmt, env: *TypeEnvironment) error{ TypeError, Und
                 }
             } else if (expected_type != .unit) {
                 var expected_buf: [256]u8 = undefined;
-                std.debug.print("Type error: Bare return cannot satisfy return type '{s}'\n", .{typeToString(expected_type, &expected_buf)});
+                diagPrint("Type error: Bare return cannot satisfy return type '{s}'\n", .{typeToString(expected_type, &expected_buf)});
                 return error.TypeError;
             }
         },
         .break_stmt => {
             if (env.loop_depth == 0) {
-                std.debug.print("Type error: 'break' can only be used inside a loop\n", .{});
+                diagPrint("Type error: 'break' can only be used inside a loop\n", .{});
                 return error.TypeError;
             }
         },
         .continue_stmt => {
             if (env.loop_depth == 0) {
-                std.debug.print("Type error: 'continue' can only be used inside a loop\n", .{});
+                diagPrint("Type error: 'continue' can only be used inside a loop\n", .{});
                 return error.TypeError;
             }
         },
@@ -1148,12 +1169,12 @@ fn assignmentRootName(expr: *const Expr) ?[]const u8 {
 
 fn requireMutableTarget(expr: *const Expr, env: *TypeEnvironment) !void {
     const name = assignmentRootName(expr) orelse {
-        std.debug.print("Type error: Assignment target is not backed by a variable\n", .{});
+        diagPrint("Type error: Assignment target is not backed by a variable\n", .{});
         return error.TypeError;
     };
     const variable = env.get(name) orelse return error.UndefinedVariable;
     if (!variable.mutable) {
-        std.debug.print("Type error: Cannot mutate const variable '{s}'\n", .{name});
+        diagPrint("Type error: Cannot mutate const variable '{s}'\n", .{name});
         return error.TypeError;
     }
 }
@@ -1166,7 +1187,7 @@ fn checkPatternType(pattern: Expr.Pattern, match_type: Type, env: *TypeEnvironme
             if (!isTypeCompatible(pattern_type, match_type)) {
                 var pattern_buf: [256]u8 = undefined;
                 var match_buf: [256]u8 = undefined;
-                std.debug.print(
+                diagPrint(
                     "Type error: Type pattern '{s}' cannot match value type '{s}'\n",
                     .{ typeToString(pattern_type, &pattern_buf), typeToString(match_type, &match_buf) },
                 );
@@ -1175,14 +1196,14 @@ fn checkPatternType(pattern: Expr.Pattern, match_type: Type, env: *TypeEnvironme
         },
         .range => {
             if (match_type != .int) {
-                std.debug.print("Type error: Range patterns can only match int values\n", .{});
+                diagPrint("Type error: Range patterns can only match int values\n", .{});
                 return error.TypeError;
             }
         },
         .result_pattern => |result_pattern| {
             const resolved_match = resolveTypeAlias(match_type, env);
             if (resolved_match != .result) {
-                std.debug.print("Type error: ok()/err() patterns can only match Result values\n", .{});
+                diagPrint("Type error: ok()/err() patterns can only match Result values\n", .{});
                 return error.TypeError;
             }
             if (result_pattern.binding != null) {
@@ -1191,7 +1212,7 @@ fn checkPatternType(pattern: Expr.Pattern, match_type: Type, env: *TypeEnvironme
                     env,
                 );
                 if (payload_type == .unknown) {
-                    std.debug.print("Type error: Cannot bind payload of an unconstrained Result side\n", .{});
+                    diagPrint("Type error: Cannot bind payload of an unconstrained Result side\n", .{});
                     return error.TypeError;
                 }
             }
@@ -1211,7 +1232,7 @@ fn checkPatternType(pattern: Expr.Pattern, match_type: Type, env: *TypeEnvironme
             if (!null_matches and !isTypeCompatible(literal_type, match_type)) {
                 var literal_buf: [256]u8 = undefined;
                 var match_buf: [256]u8 = undefined;
-                std.debug.print(
+                diagPrint(
                     "Type error: Pattern type '{s}' cannot match value type '{s}'\n",
                     .{ typeToString(literal_type, &literal_buf), typeToString(match_type, &match_buf) },
                 );
@@ -1310,7 +1331,7 @@ fn checkMatchExhaustiveness(match_expr: Expr.Match, match_type: Type, env: *Type
                 break :blk true;
             });
         if (domain_complete) {
-            std.debug.print("Type error: Match arm {d} is unreachable because earlier patterns are exhaustive\n", .{index + 1});
+            diagPrint("Type error: Match arm {d} is unreachable because earlier patterns are exhaustive\n", .{index + 1});
             return error.TypeError;
         }
 
@@ -1336,20 +1357,20 @@ fn checkMatchExhaustiveness(match_expr: Expr.Match, match_type: Type, env: *Type
                     }
                 }
                 if (!newly_covered) {
-                    std.debug.print("Type error: Match arm {d} is already covered by earlier type patterns\n", .{index + 1});
+                    diagPrint("Type error: Match arm {d} is already covered by earlier type patterns\n", .{index + 1});
                     return error.TypeError;
                 }
             },
             .result_pattern => |result_pattern| {
                 if (result_pattern.is_ok) {
                     if (has_ok) {
-                        std.debug.print("Type error: Match arm {d} duplicates an earlier ok() pattern\n", .{index + 1});
+                        diagPrint("Type error: Match arm {d} duplicates an earlier ok() pattern\n", .{index + 1});
                         return error.TypeError;
                     }
                     has_ok = true;
                 } else {
                     if (has_err) {
-                        std.debug.print("Type error: Match arm {d} duplicates an earlier err() pattern\n", .{index + 1});
+                        diagPrint("Type error: Match arm {d} duplicates an earlier err() pattern\n", .{index + 1});
                         return error.TypeError;
                     }
                     has_err = true;
@@ -1357,11 +1378,11 @@ fn checkMatchExhaustiveness(match_expr: Expr.Match, match_type: Type, env: *Type
             },
             .range => {
                 const interval = patternInterval(arm.pattern) orelse {
-                    std.debug.print("Type error: Match arm {d} has an empty integer range\n", .{index + 1});
+                    diagPrint("Type error: Match arm {d} has an empty integer range\n", .{index + 1});
                     return error.TypeError;
                 };
                 if (intervalCovered(interval, intervals.items)) {
-                    std.debug.print("Type error: Match arm {d} is already covered by earlier integer patterns\n", .{index + 1});
+                    diagPrint("Type error: Match arm {d} is already covered by earlier integer patterns\n", .{index + 1});
                     return error.TypeError;
                 }
                 try addCoveredInterval(&intervals, allocator, interval);
@@ -1370,7 +1391,7 @@ fn checkMatchExhaustiveness(match_expr: Expr.Match, match_type: Type, env: *Type
                 .int => {
                     const interval = patternInterval(arm.pattern).?;
                     if (intervalCovered(interval, intervals.items)) {
-                        std.debug.print("Type error: Match arm {d} duplicates an earlier integer pattern\n", .{index + 1});
+                        diagPrint("Type error: Match arm {d} duplicates an earlier integer pattern\n", .{index + 1});
                         return error.TypeError;
                     }
                     try addCoveredInterval(&intervals, allocator, interval);
@@ -1378,21 +1399,21 @@ fn checkMatchExhaustiveness(match_expr: Expr.Match, match_type: Type, env: *Type
                 .bool => |value| {
                     const seen = if (value) has_true else has_false;
                     if (seen) {
-                        std.debug.print("Type error: Match arm {d} duplicates an earlier boolean pattern\n", .{index + 1});
+                        diagPrint("Type error: Match arm {d} duplicates an earlier boolean pattern\n", .{index + 1});
                         return error.TypeError;
                     }
                     if (value) has_true = true else has_false = true;
                 },
                 .null_value => {
                     if (has_null) {
-                        std.debug.print("Type error: Match arm {d} duplicates an earlier null pattern\n", .{index + 1});
+                        diagPrint("Type error: Match arm {d} duplicates an earlier null pattern\n", .{index + 1});
                         return error.TypeError;
                     }
                     has_null = true;
                 },
                 .string => |value| {
                     if (strings.contains(value)) {
-                        std.debug.print("Type error: Match arm {d} duplicates an earlier string pattern\n", .{index + 1});
+                        diagPrint("Type error: Match arm {d} duplicates an earlier string pattern\n", .{index + 1});
                         return error.TypeError;
                     }
                     try strings.put(value, {});
@@ -1400,7 +1421,7 @@ fn checkMatchExhaustiveness(match_expr: Expr.Match, match_type: Type, env: *Type
                 .float => |value| {
                     const bits: u64 = if (value == 0.0) 0 else @bitCast(value);
                     if (floats.contains(bits)) {
-                        std.debug.print("Type error: Match arm {d} duplicates an earlier float pattern\n", .{index + 1});
+                        diagPrint("Type error: Match arm {d} duplicates an earlier float pattern\n", .{index + 1});
                         return error.TypeError;
                     }
                     try floats.put(bits, {});
@@ -1424,7 +1445,7 @@ fn checkMatchExhaustiveness(match_expr: Expr.Match, match_type: Type, env: *Type
             break :blk true;
         });
     if (!exhaustive) {
-        std.debug.print("Type error: Match expression is not exhaustive; add a wildcard or variable arm\n", .{});
+        diagPrint("Type error: Match expression is not exhaustive; add a wildcard or variable arm\n", .{});
         return error.TypeError;
     }
 }
@@ -1513,7 +1534,7 @@ pub fn inferExpr(expr: *const Expr, env: *TypeEnvironment) error{ TypeError, Und
                     .top_level = signature.is_top_level,
                 } };
             }
-            std.debug.print("Type error: Undefined variable '{s}'\n", .{name});
+            diagPrint("Type error: Undefined variable '{s}'\n", .{name});
             return error.UndefinedVariable;
         },
         .unary => |un| {
@@ -1523,7 +1544,7 @@ pub fn inferExpr(expr: *const Expr, env: *TypeEnvironment) error{ TypeError, Und
                 .logical_not => {
                     if (operand_type != .bool) {
                         var buf: [256]u8 = undefined;
-                        std.debug.print("Type error: Logical NOT requires bool operand, got '{s}'\n", .{typeToString(operand_type, &buf)});
+                        diagPrint("Type error: Logical NOT requires bool operand, got '{s}'\n", .{typeToString(operand_type, &buf)});
                         return error.TypeError;
                     }
                     return .bool;
@@ -1531,7 +1552,7 @@ pub fn inferExpr(expr: *const Expr, env: *TypeEnvironment) error{ TypeError, Und
                 .negate => {
                     if (!operand_type.isNumeric()) {
                         var buf: [256]u8 = undefined;
-                        std.debug.print("Type error: Negation requires numeric operand, got '{s}'\n", .{typeToString(operand_type, &buf)});
+                        diagPrint("Type error: Negation requires numeric operand, got '{s}'\n", .{typeToString(operand_type, &buf)});
                         return error.TypeError;
                     }
                     return operand_type;
@@ -1539,7 +1560,7 @@ pub fn inferExpr(expr: *const Expr, env: *TypeEnvironment) error{ TypeError, Und
                 .bit_not => {
                     if (operand_type != .int) {
                         var buf: [256]u8 = undefined;
-                        std.debug.print("Type error: Bitwise NOT requires int operand, got '{s}'\n", .{typeToString(operand_type, &buf)});
+                        diagPrint("Type error: Bitwise NOT requires int operand, got '{s}'\n", .{typeToString(operand_type, &buf)});
                         return error.TypeError;
                     }
                     return .int;
@@ -1552,7 +1573,7 @@ pub fn inferExpr(expr: *const Expr, env: *TypeEnvironment) error{ TypeError, Und
                 .optional => |inner| inner.*,
                 else => {
                     var buf: [256]u8 = undefined;
-                    std.debug.print("Type error: Postfix '!' requires an optional value, got '{s}'\n", .{typeToString(optional_type, &buf)});
+                    diagPrint("Type error: Postfix '!' requires an optional value, got '{s}'\n", .{typeToString(optional_type, &buf)});
                     return error.TypeError;
                 },
             };
@@ -1560,7 +1581,7 @@ pub fn inferExpr(expr: *const Expr, env: *TypeEnvironment) error{ TypeError, Und
         .optional_propagate => |optional_expr| {
             const optional_type = resolveTypeAlias(try inferExpr(optional_expr, env), env);
             const return_type = env.expected_return_type orelse {
-                std.debug.print("Type error: Propagation is only valid inside a function with an optional or result return type\n", .{});
+                diagPrint("Type error: Propagation is only valid inside a function with an optional or result return type\n", .{});
                 return error.TypeError;
             };
             const resolved_return_type = resolveTypeAlias(return_type, env);
@@ -1569,7 +1590,7 @@ pub fn inferExpr(expr: *const Expr, env: *TypeEnvironment) error{ TypeError, Und
                     if (resolved_return_type != .optional or
                         !isTypeCompatible(optional_type.optional.*, resolved_return_type.optional.*))
                     {
-                        std.debug.print("Type error: Optional propagation requires a compatible optional function return type\n", .{});
+                        diagPrint("Type error: Optional propagation requires a compatible optional function return type\n", .{});
                         return error.TypeError;
                     }
                     return optional_type.optional.*;
@@ -1579,13 +1600,13 @@ pub fn inferExpr(expr: *const Expr, env: *TypeEnvironment) error{ TypeError, Und
                         !isTypeCompatible(optional_type.result.err_type.*, resolved_return_type.result.err_type.*) or
                         !isTypeCompatible(optional_type.result.ok_type.*, resolved_return_type.result.ok_type.*))
                     {
-                        std.debug.print("Type error: Result propagation requires a compatible result function return type\n", .{});
+                        diagPrint("Type error: Result propagation requires a compatible result function return type\n", .{});
                         return error.TypeError;
                     }
                     return optional_type.result.ok_type.*;
                 },
                 else => {
-                    std.debug.print("Type error: Propagation requires an optional or result value\n", .{});
+                    diagPrint("Type error: Propagation requires an optional or result value\n", .{});
                     return error.TypeError;
                 },
             }
@@ -1614,13 +1635,13 @@ pub fn inferExpr(expr: *const Expr, env: *TypeEnvironment) error{ TypeError, Und
         },
         .await_expr => |future_expr| {
             if (!env.in_async_function and env.expected_return_type != null) {
-                std.debug.print("Type error: 'await' is only valid inside an async function\n", .{});
+                diagPrint("Type error: 'await' is only valid inside an async function\n", .{});
                 return error.TypeError;
             }
             const future_type = resolveTypeAlias(try inferExpr(future_expr, env), env);
             if (future_type != .future) {
                 var buf: [256]u8 = undefined;
-                std.debug.print("Type error: 'await' requires a Future value, got '{s}'\n", .{typeToString(future_type, &buf)});
+                diagPrint("Type error: 'await' requires a Future value, got '{s}'\n", .{typeToString(future_type, &buf)});
                 return error.TypeError;
             }
             return future_type.future.*;
@@ -1633,14 +1654,14 @@ pub fn inferExpr(expr: *const Expr, env: *TypeEnvironment) error{ TypeError, Und
                 .optional => |inner| inner.*,
                 else => {
                     var buf: [256]u8 = undefined;
-                    std.debug.print("Type error: Left operand of '??' must be optional, got '{s}'\n", .{typeToString(optional_type, &buf)});
+                    diagPrint("Type error: Left operand of '??' must be optional, got '{s}'\n", .{typeToString(optional_type, &buf)});
                     return error.TypeError;
                 },
             };
             if (!isTypeCompatible(fallback_type, inner_type)) {
                 var expected_buf: [256]u8 = undefined;
                 var actual_buf: [256]u8 = undefined;
-                std.debug.print(
+                diagPrint(
                     "Type error: Fallback for '??' expects '{s}' but got '{s}'\n",
                     .{ typeToString(inner_type, &expected_buf), typeToString(fallback_type, &actual_buf) },
                 );
@@ -1662,12 +1683,12 @@ pub fn inferExpr(expr: *const Expr, env: *TypeEnvironment) error{ TypeError, Und
                     // Numeric addition
                     if (!left_type.isNumeric()) {
                         var buf: [256]u8 = undefined;
-                        std.debug.print("Type error: Cannot perform arithmetic on type '{s}'\n", .{typeToString(left_type, &buf)});
+                        diagPrint("Type error: Cannot perform arithmetic on type '{s}'\n", .{typeToString(left_type, &buf)});
                         return error.TypeError;
                     }
                     if (!right_type.isNumeric()) {
                         var buf: [256]u8 = undefined;
-                        std.debug.print("Type error: Cannot perform arithmetic on type '{s}'\n", .{typeToString(right_type, &buf)});
+                        diagPrint("Type error: Cannot perform arithmetic on type '{s}'\n", .{typeToString(right_type, &buf)});
                         return error.TypeError;
                     }
                     // Implicit conversion: int + float -> float
@@ -1680,12 +1701,12 @@ pub fn inferExpr(expr: *const Expr, env: *TypeEnvironment) error{ TypeError, Und
                     // Arithmetic operations require numeric types
                     if (!left_type.isNumeric()) {
                         var buf: [256]u8 = undefined;
-                        std.debug.print("Type error: Cannot perform arithmetic on type '{s}'\n", .{typeToString(left_type, &buf)});
+                        diagPrint("Type error: Cannot perform arithmetic on type '{s}'\n", .{typeToString(left_type, &buf)});
                         return error.TypeError;
                     }
                     if (!right_type.isNumeric()) {
                         var buf: [256]u8 = undefined;
-                        std.debug.print("Type error: Cannot perform arithmetic on type '{s}'\n", .{typeToString(right_type, &buf)});
+                        diagPrint("Type error: Cannot perform arithmetic on type '{s}'\n", .{typeToString(right_type, &buf)});
                         return error.TypeError;
                     }
 
@@ -1698,7 +1719,7 @@ pub fn inferExpr(expr: *const Expr, env: *TypeEnvironment) error{ TypeError, Und
                 },
                 .equal, .not_equal => {
                     if (left_type == .function or right_type == .function) {
-                        std.debug.print("Type error: Function values are not comparable\n", .{});
+                        diagPrint("Type error: Function values are not comparable\n", .{});
                         return error.TypeError;
                     }
                     // Allow null comparison with optional types
@@ -1713,7 +1734,7 @@ pub fn inferExpr(expr: *const Expr, env: *TypeEnvironment) error{ TypeError, Und
                             .optional => return .bool,
                             else => {
                                 var buf: [256]u8 = undefined;
-                                std.debug.print("Type error: Cannot compare null with non-optional type '{s}'\n", .{typeToString(non_null_type, &buf)});
+                                diagPrint("Type error: Cannot compare null with non-optional type '{s}'\n", .{typeToString(non_null_type, &buf)});
                                 return error.TypeError;
                             },
                         }
@@ -1734,7 +1755,7 @@ pub fn inferExpr(expr: *const Expr, env: *TypeEnvironment) error{ TypeError, Und
                     if (!left_type.eql(right_type) and !result_compatible) {
                         var buf1: [256]u8 = undefined;
                         var buf2: [256]u8 = undefined;
-                        std.debug.print("Type error: Cannot compare different types '{s}' and '{s}'\n", .{ typeToString(left_type, &buf1), typeToString(right_type, &buf2) });
+                        diagPrint("Type error: Cannot compare different types '{s}' and '{s}'\n", .{ typeToString(left_type, &buf1), typeToString(right_type, &buf2) });
                         return error.TypeError;
                     }
                     return .bool;
@@ -1743,12 +1764,12 @@ pub fn inferExpr(expr: *const Expr, env: *TypeEnvironment) error{ TypeError, Und
                     // Comparison requires numeric types
                     if (!left_type.isNumeric()) {
                         var buf: [256]u8 = undefined;
-                        std.debug.print("Type error: Cannot compare non-numeric type '{s}'\n", .{typeToString(left_type, &buf)});
+                        diagPrint("Type error: Cannot compare non-numeric type '{s}'\n", .{typeToString(left_type, &buf)});
                         return error.TypeError;
                     }
                     if (!right_type.isNumeric()) {
                         var buf: [256]u8 = undefined;
-                        std.debug.print("Type error: Cannot compare non-numeric type '{s}'\n", .{typeToString(right_type, &buf)});
+                        diagPrint("Type error: Cannot compare non-numeric type '{s}'\n", .{typeToString(right_type, &buf)});
                         return error.TypeError;
                     }
                     return .bool;
@@ -1757,12 +1778,12 @@ pub fn inferExpr(expr: *const Expr, env: *TypeEnvironment) error{ TypeError, Und
                     // Logical operations require bool types
                     if (left_type != .bool) {
                         var buf: [256]u8 = undefined;
-                        std.debug.print("Type error: Logical operation requires bool, got '{s}'\n", .{typeToString(left_type, &buf)});
+                        diagPrint("Type error: Logical operation requires bool, got '{s}'\n", .{typeToString(left_type, &buf)});
                         return error.TypeError;
                     }
                     if (right_type != .bool) {
                         var buf: [256]u8 = undefined;
-                        std.debug.print("Type error: Logical operation requires bool, got '{s}'\n", .{typeToString(right_type, &buf)});
+                        diagPrint("Type error: Logical operation requires bool, got '{s}'\n", .{typeToString(right_type, &buf)});
                         return error.TypeError;
                     }
                     return .bool;
@@ -1771,12 +1792,12 @@ pub fn inferExpr(expr: *const Expr, env: *TypeEnvironment) error{ TypeError, Und
                     // Bitwise operations require int types
                     if (left_type != .int) {
                         var buf: [256]u8 = undefined;
-                        std.debug.print("Type error: Bitwise operation requires int, got '{s}'\n", .{typeToString(left_type, &buf)});
+                        diagPrint("Type error: Bitwise operation requires int, got '{s}'\n", .{typeToString(left_type, &buf)});
                         return error.TypeError;
                     }
                     if (right_type != .int) {
                         var buf: [256]u8 = undefined;
-                        std.debug.print("Type error: Bitwise operation requires int, got '{s}'\n", .{typeToString(right_type, &buf)});
+                        diagPrint("Type error: Bitwise operation requires int, got '{s}'\n", .{typeToString(right_type, &buf)});
                         return error.TypeError;
                     }
                     return .int;
@@ -1801,7 +1822,7 @@ pub fn inferExpr(expr: *const Expr, env: *TypeEnvironment) error{ TypeError, Und
             const cond_type = try inferExpr(if_expr.condition, env);
             if (cond_type != .bool) {
                 var buf: [256]u8 = undefined;
-                std.debug.print("Type error: If condition must be bool, got '{s}'\n", .{typeToString(cond_type, &buf)});
+                diagPrint("Type error: If condition must be bool, got '{s}'\n", .{typeToString(cond_type, &buf)});
                 return error.TypeError;
             }
 
@@ -1812,7 +1833,7 @@ pub fn inferExpr(expr: *const Expr, env: *TypeEnvironment) error{ TypeError, Und
                 if (!then_type.eql(else_type)) {
                     var buf1: [256]u8 = undefined;
                     var buf2: [256]u8 = undefined;
-                    std.debug.print("Type error: If branches must have same type, got '{s}' and '{s}'\n", .{ typeToString(then_type, &buf1), typeToString(else_type, &buf2) });
+                    diagPrint("Type error: If branches must have same type, got '{s}' and '{s}'\n", .{ typeToString(then_type, &buf1), typeToString(else_type, &buf2) });
                     return error.TypeError;
                 }
                 return then_type;
@@ -1821,7 +1842,7 @@ pub fn inferExpr(expr: *const Expr, env: *TypeEnvironment) error{ TypeError, Und
                     return .unit;
                 } else {
                     var buf: [256]u8 = undefined;
-                    std.debug.print("Type error: If without else must have unit type in then branch, got '{s}'\n", .{typeToString(then_type, &buf)});
+                    diagPrint("Type error: If without else must have unit type in then branch, got '{s}'\n", .{typeToString(then_type, &buf)});
                     return error.TypeError;
                 }
             }
@@ -1830,7 +1851,7 @@ pub fn inferExpr(expr: *const Expr, env: *TypeEnvironment) error{ TypeError, Und
             const cond_type = try inferExpr(while_expr.condition, env);
             if (cond_type != .bool) {
                 var buf: [256]u8 = undefined;
-                std.debug.print("Type error: While condition must be bool, got '{s}'\n", .{typeToString(cond_type, &buf)});
+                diagPrint("Type error: While condition must be bool, got '{s}'\n", .{typeToString(cond_type, &buf)});
                 return error.TypeError;
             }
 
@@ -1843,13 +1864,13 @@ pub fn inferExpr(expr: *const Expr, env: *TypeEnvironment) error{ TypeError, Und
         .assignment => |assign| {
             // Check if variable exists
             const var_info = env.get(assign.name) orelse {
-                std.debug.print("Type error: Cannot assign to undefined variable '{s}'\n", .{assign.name});
+                diagPrint("Type error: Cannot assign to undefined variable '{s}'\n", .{assign.name});
                 return error.UndefinedVariable;
             };
 
             // Check if variable is mutable
             if (!var_info.mutable) {
-                std.debug.print("Type error: Cannot assign to const variable '{s}'\n", .{assign.name});
+                diagPrint("Type error: Cannot assign to const variable '{s}'\n", .{assign.name});
                 return error.TypeError;
             }
 
@@ -1876,7 +1897,7 @@ pub fn inferExpr(expr: *const Expr, env: *TypeEnvironment) error{ TypeError, Und
             if (!var_info.typ.eql(value_type)) {
                 var buf1: [256]u8 = undefined;
                 var buf2: [256]u8 = undefined;
-                std.debug.print("Type error: Cannot assign '{s}' to variable '{s}' of type '{s}'\n", .{ typeToString(value_type, &buf1), assign.name, typeToString(var_info.typ, &buf2) });
+                diagPrint("Type error: Cannot assign '{s}' to variable '{s}' of type '{s}'\n", .{ typeToString(value_type, &buf1), assign.name, typeToString(var_info.typ, &buf2) });
                 return error.TypeError;
             }
 
@@ -1888,12 +1909,12 @@ pub fn inferExpr(expr: *const Expr, env: *TypeEnvironment) error{ TypeError, Und
                 const resolved_callee_type = resolveTypeAlias(callee_type, env);
                 if (resolved_callee_type == .function) {
                     if (call.type_args.len != 0) {
-                        std.debug.print("Type error: Function values do not accept explicit type arguments\n", .{});
+                        diagPrint("Type error: Function values do not accept explicit type arguments\n", .{});
                         return error.TypeError;
                     }
                     const function_type = resolved_callee_type.function;
                     if (call.arguments.len != function_type.parameter_types.len) {
-                        std.debug.print(
+                        diagPrint(
                             "Type error: Function value '{s}' expects {d} arguments but got {d}\n",
                             .{ call.name, function_type.parameter_types.len, call.arguments.len },
                         );
@@ -1903,25 +1924,25 @@ pub fn inferExpr(expr: *const Expr, env: *TypeEnvironment) error{ TypeError, Und
                         const argument_type = try inferExprWithExpected(argument, parameter_type, env);
                         try checkFunctionArgument(argument_type);
                         if (!isTypeCompatible(argument_type, parameter_type)) {
-                            std.debug.print("Type error: Function value argument type does not match its signature\n", .{});
+                            diagPrint("Type error: Function value argument type does not match its signature\n", .{});
                             return error.TypeError;
                         }
                     }
                     return function_type.return_type.*;
                 }
-                std.debug.print("Type error: Variable '{s}' is not callable\n", .{call.name});
+                diagPrint("Type error: Variable '{s}' is not callable\n", .{call.name});
                 return error.TypeError;
             }
 
             if (std.mem.eql(u8, call.name, "print") or std.mem.eql(u8, call.name, "println")) {
                 if (call.arguments.len != 1) {
-                    std.debug.print("Type error: Function '{s}' expects 1 argument but got {d}\n", .{ call.name, call.arguments.len });
+                    diagPrint("Type error: Function '{s}' expects 1 argument but got {d}\n", .{ call.name, call.arguments.len });
                     return error.TypeError;
                 }
                 const argument_type = try inferExpr(call.arguments[0], env);
                 if (!isPrintableAggregateType(argument_type, env)) {
                     var actual_buf: [256]u8 = undefined;
-                    std.debug.print(
+                    diagPrint(
                         "Type error: Function '{s}' cannot print values of type '{s}'\n",
                         .{ call.name, typeToString(argument_type, &actual_buf) },
                     );
@@ -1939,7 +1960,7 @@ pub fn inferExpr(expr: *const Expr, env: *TypeEnvironment) error{ TypeError, Und
             {
                 const expected_count: usize = if (std.mem.eql(u8, call.name, "abs")) 1 else 2;
                 if (call.arguments.len != expected_count) {
-                    std.debug.print(
+                    diagPrint(
                         "Type error: Function '{s}' expects {d} arguments but got {d}\n",
                         .{ call.name, expected_count, call.arguments.len },
                     );
@@ -1949,7 +1970,7 @@ pub fn inferExpr(expr: *const Expr, env: *TypeEnvironment) error{ TypeError, Und
                 const first_type = try inferExpr(call.arguments[0], env);
                 if (!first_type.isNumeric()) {
                     var actual_buf: [256]u8 = undefined;
-                    std.debug.print(
+                    diagPrint(
                         "Type error: Function '{s}' expects numeric arguments, got '{s}'\n",
                         .{ call.name, typeToString(first_type, &actual_buf) },
                     );
@@ -1961,7 +1982,7 @@ pub fn inferExpr(expr: *const Expr, env: *TypeEnvironment) error{ TypeError, Und
                     if (!first_type.eql(second_type)) {
                         var first_buf: [256]u8 = undefined;
                         var second_buf: [256]u8 = undefined;
-                        std.debug.print(
+                        diagPrint(
                             "Type error: Function '{s}' expects matching numeric types, got '{s}' and '{s}'\n",
                             .{ call.name, typeToString(first_type, &first_buf), typeToString(second_type, &second_buf) },
                         );
@@ -1986,7 +2007,7 @@ pub fn inferExpr(expr: *const Expr, env: *TypeEnvironment) error{ TypeError, Und
                 else
                     1;
                 if (call.arguments.len != expected_count) {
-                    std.debug.print(
+                    diagPrint(
                         "Type error: Function '{s}' expects {d} arguments but got {d}\n",
                         .{ call.name, expected_count, call.arguments.len },
                     );
@@ -1995,7 +2016,7 @@ pub fn inferExpr(expr: *const Expr, env: *TypeEnvironment) error{ TypeError, Und
 
                 const array_type = try inferExpr(call.arguments[0], env);
                 if (array_type != .array) {
-                    std.debug.print("Type error: Function '{s}' expects an array as its first argument\n", .{call.name});
+                    diagPrint("Type error: Function '{s}' expects an array as its first argument\n", .{call.name});
                     return error.TypeError;
                 }
 
@@ -2006,7 +2027,7 @@ pub fn inferExpr(expr: *const Expr, env: *TypeEnvironment) error{ TypeError, Und
                     if (!isTypeCompatible(value_type, array_type.array.*)) {
                         var expected_buf: [256]u8 = undefined;
                         var actual_buf: [256]u8 = undefined;
-                        std.debug.print(
+                        diagPrint(
                             "Type error: array_push expects element type '{s}' but got '{s}'\n",
                             .{ typeToString(array_type.array.*, &expected_buf), typeToString(value_type, &actual_buf) },
                         );
@@ -2019,7 +2040,7 @@ pub fn inferExpr(expr: *const Expr, env: *TypeEnvironment) error{ TypeError, Und
                     const start_type = try inferExpr(call.arguments[1], env);
                     const end_type = try inferExpr(call.arguments[2], env);
                     if (start_type != .int or end_type != .int) {
-                        std.debug.print("Type error: array_slice bounds must be int values\n", .{});
+                        diagPrint("Type error: array_slice bounds must be int values\n", .{});
                         return error.TypeError;
                     }
                 }
@@ -2030,13 +2051,13 @@ pub fn inferExpr(expr: *const Expr, env: *TypeEnvironment) error{ TypeError, Und
             if (call.type_args.len > 0) {
                 // Look up generic template
                 const template = env.getGenericFn(call.name) orelse {
-                    std.debug.print("Type error: Undefined generic function '{s}'\n", .{call.name});
+                    diagPrint("Type error: Undefined generic function '{s}'\n", .{call.name});
                     return error.UndefinedVariable;
                 };
 
                 // Validate type argument count
                 if (call.type_args.len != template.type_params.len) {
-                    std.debug.print("Type error: Generic function '{s}' expects {d} type arguments but got {d}\n", .{ call.name, template.type_params.len, call.type_args.len });
+                    diagPrint("Type error: Generic function '{s}' expects {d} type arguments but got {d}\n", .{ call.name, template.type_params.len, call.type_args.len });
                     return error.TypeError;
                 }
 
@@ -2058,7 +2079,7 @@ pub fn inferExpr(expr: *const Expr, env: *TypeEnvironment) error{ TypeError, Und
 
                 // Check argument count and types
                 if (call.arguments.len != param_types.len) {
-                    std.debug.print("Type error: Function '{s}' expects {d} arguments but got {d}\n", .{ call.name, param_types.len, call.arguments.len });
+                    diagPrint("Type error: Function '{s}' expects {d} arguments but got {d}\n", .{ call.name, param_types.len, call.arguments.len });
                     env.allocator.free(param_types);
                     return error.TypeError;
                 }
@@ -2066,7 +2087,7 @@ pub fn inferExpr(expr: *const Expr, env: *TypeEnvironment) error{ TypeError, Und
                 for (call.arguments, 0..) |arg, i| {
                     const arg_type = try inferExprWithExpected(arg, param_types[i], env);
                     if (containsFunctionType(arg_type)) {
-                        std.debug.print("Type error: Functions cannot be passed to generic functions yet\n", .{});
+                        diagPrint("Type error: Functions cannot be passed to generic functions yet\n", .{});
                         env.allocator.free(param_types);
                         return error.TypeError;
                     }
@@ -2074,7 +2095,7 @@ pub fn inferExpr(expr: *const Expr, env: *TypeEnvironment) error{ TypeError, Und
                     if (!isTypeCompatible(arg_type, param_types[i])) {
                         var buf1: [256]u8 = undefined;
                         var buf2: [256]u8 = undefined;
-                        std.debug.print("Type error: Function '{s}' parameter {d} expects '{s}' but got '{s}'\n", .{ call.name, i, typeToString(param_types[i], &buf1), typeToString(arg_type, &buf2) });
+                        diagPrint("Type error: Function '{s}' parameter {d} expects '{s}' but got '{s}'\n", .{ call.name, i, typeToString(param_types[i], &buf1), typeToString(arg_type, &buf2) });
                         env.allocator.free(param_types);
                         return error.TypeError;
                     }
@@ -2088,13 +2109,13 @@ pub fn inferExpr(expr: *const Expr, env: *TypeEnvironment) error{ TypeError, Und
             // Non-generic function call
             // Look up function signature
             const signature = env.getFn(call.name) orelse {
-                std.debug.print("Type error: Undefined function '{s}'\n", .{call.name});
+                diagPrint("Type error: Undefined function '{s}'\n", .{call.name});
                 return error.UndefinedVariable;
             };
 
             // Check argument count
             if (call.arguments.len != signature.param_types.len) {
-                std.debug.print("Type error: Function '{s}' expects {d} arguments but got {d}\n", .{ call.name, signature.param_types.len, call.arguments.len });
+                diagPrint("Type error: Function '{s}' expects {d} arguments but got {d}\n", .{ call.name, signature.param_types.len, call.arguments.len });
                 return error.TypeError;
             }
 
@@ -2106,7 +2127,7 @@ pub fn inferExpr(expr: *const Expr, env: *TypeEnvironment) error{ TypeError, Und
                 if (!isTypeCompatible(arg_type, signature.param_types[i])) {
                     var buf1: [256]u8 = undefined;
                     var buf2: [256]u8 = undefined;
-                    std.debug.print("Type error: Function '{s}' parameter {d} expects '{s}' but got '{s}'\n", .{ call.name, i, typeToString(signature.param_types[i], &buf1), typeToString(arg_type, &buf2) });
+                    diagPrint("Type error: Function '{s}' parameter {d} expects '{s}' but got '{s}'\n", .{ call.name, i, typeToString(signature.param_types[i], &buf1), typeToString(arg_type, &buf2) });
                     return error.TypeError;
                 }
             }
@@ -2118,13 +2139,13 @@ pub fn inferExpr(expr: *const Expr, env: *TypeEnvironment) error{ TypeError, Und
             if (init.type_args.len > 0) {
                 // Look up generic template
                 const template = env.getGenericStruct(init.type_name) orelse {
-                    std.debug.print("Type error: Undefined generic struct '{s}'\n", .{init.type_name});
+                    diagPrint("Type error: Undefined generic struct '{s}'\n", .{init.type_name});
                     return error.UndefinedVariable;
                 };
 
                 // Validate type argument count
                 if (init.type_args.len != template.type_params.len) {
-                    std.debug.print("Type error: Generic struct '{s}' expects {d} type arguments but got {d}\n", .{ init.type_name, template.type_params.len, init.type_args.len });
+                    diagPrint("Type error: Generic struct '{s}' expects {d} type arguments but got {d}\n", .{ init.type_name, template.type_params.len, init.type_args.len });
                     return error.TypeError;
                 }
 
@@ -2142,7 +2163,7 @@ pub fn inferExpr(expr: *const Expr, env: *TypeEnvironment) error{ TypeError, Und
                     }
 
                     if (!found) {
-                        std.debug.print("Type error: Struct '{s}' has no field '{s}'\n", .{ init.type_name, field_init.name });
+                        diagPrint("Type error: Struct '{s}' has no field '{s}'\n", .{ init.type_name, field_init.name });
                         return error.TypeError;
                     }
 
@@ -2163,7 +2184,7 @@ pub fn inferExpr(expr: *const Expr, env: *TypeEnvironment) error{ TypeError, Und
                     if (!actual_type.eql(expected_type)) {
                         var buf1: [256]u8 = undefined;
                         var buf2: [256]u8 = undefined;
-                        std.debug.print("Type error: Field '{s}' of struct '{s}' expects '{s}' but got '{s}'\n", .{ field_init.name, init.type_name, typeToString(expected_type, &buf1), typeToString(actual_type, &buf2) });
+                        diagPrint("Type error: Field '{s}' of struct '{s}' expects '{s}' but got '{s}'\n", .{ field_init.name, init.type_name, typeToString(expected_type, &buf1), typeToString(actual_type, &buf2) });
                         return error.TypeError;
                     }
                 }
@@ -2178,14 +2199,14 @@ pub fn inferExpr(expr: *const Expr, env: *TypeEnvironment) error{ TypeError, Und
             // Non-generic struct
             // Look up struct definition
             const struct_def = env.getStruct(init.type_name) orelse {
-                std.debug.print("Type error: Undefined struct '{s}'\n", .{init.type_name});
+                diagPrint("Type error: Undefined struct '{s}'\n", .{init.type_name});
                 return error.UndefinedVariable;
             };
 
             // Check that all fields are provided and have correct types
             for (init.fields) |field_init| {
                 const expected_type = struct_def.fields.get(field_init.name) orelse {
-                    std.debug.print("Type error: Struct '{s}' has no field '{s}'\n", .{ init.type_name, field_init.name });
+                    diagPrint("Type error: Struct '{s}' has no field '{s}'\n", .{ init.type_name, field_init.name });
                     return error.TypeError;
                 };
 
@@ -2210,7 +2231,7 @@ pub fn inferExpr(expr: *const Expr, env: *TypeEnvironment) error{ TypeError, Und
                 if (!actual_type.eql(expected_type)) {
                     var buf1: [256]u8 = undefined;
                     var buf2: [256]u8 = undefined;
-                    std.debug.print("Type error: Field '{s}' of struct '{s}' expects '{s}' but got '{s}'\n", .{ field_init.name, init.type_name, typeToString(expected_type, &buf1), typeToString(actual_type, &buf2) });
+                    diagPrint("Type error: Field '{s}' of struct '{s}' expects '{s}' but got '{s}'\n", .{ field_init.name, init.type_name, typeToString(expected_type, &buf1), typeToString(actual_type, &buf2) });
                     return error.TypeError;
                 }
             }
@@ -2225,13 +2246,13 @@ pub fn inferExpr(expr: *const Expr, env: *TypeEnvironment) error{ TypeError, Und
                 .user_type => |struct_name| {
                     // Look up the struct definition
                     const struct_def = env.getStruct(struct_name) orelse {
-                        std.debug.print("Type error: Undefined struct '{s}'\n", .{struct_name});
+                        diagPrint("Type error: Undefined struct '{s}'\n", .{struct_name});
                         return error.UndefinedVariable;
                     };
 
                     // Look up the field type
                     const field_type = struct_def.fields.get(access.field_name) orelse {
-                        std.debug.print("Type error: Struct '{s}' has no field '{s}'\n", .{ struct_name, access.field_name });
+                        diagPrint("Type error: Struct '{s}' has no field '{s}'\n", .{ struct_name, access.field_name });
                         return error.TypeError;
                     };
 
@@ -2240,7 +2261,7 @@ pub fn inferExpr(expr: *const Expr, env: *TypeEnvironment) error{ TypeError, Und
                 .generic_instance => |inst| {
                     // Look up the generic struct template
                     const template = env.getGenericStruct(inst.base_type) orelse {
-                        std.debug.print("Type error: Undefined generic struct '{s}'\n", .{inst.base_type});
+                        diagPrint("Type error: Undefined generic struct '{s}'\n", .{inst.base_type});
                         return error.UndefinedVariable;
                     };
 
@@ -2254,7 +2275,7 @@ pub fn inferExpr(expr: *const Expr, env: *TypeEnvironment) error{ TypeError, Und
                     }
 
                     const ft = field_type orelse {
-                        std.debug.print("Type error: Struct '{s}' has no field '{s}'\n", .{ inst.base_type, access.field_name });
+                        diagPrint("Type error: Struct '{s}' has no field '{s}'\n", .{ inst.base_type, access.field_name });
                         return error.TypeError;
                     };
 
@@ -2263,7 +2284,7 @@ pub fn inferExpr(expr: *const Expr, env: *TypeEnvironment) error{ TypeError, Und
                 },
                 else => {
                     var buf: [256]u8 = undefined;
-                    std.debug.print("Type error: Cannot access field on non-struct type '{s}'\n", .{typeToString(object_type, &buf)});
+                    diagPrint("Type error: Cannot access field on non-struct type '{s}'\n", .{typeToString(object_type, &buf)});
                     return error.TypeError;
                 },
             }
@@ -2277,20 +2298,20 @@ pub fn inferExpr(expr: *const Expr, env: *TypeEnvironment) error{ TypeError, Und
                 .user_type => |struct_name| {
                     // Look up the struct definition
                     const struct_def = env.getStruct(struct_name) orelse {
-                        std.debug.print("Type error: Undefined struct '{s}'\n", .{struct_name});
+                        diagPrint("Type error: Undefined struct '{s}'\n", .{struct_name});
                         return error.UndefinedVariable;
                     };
 
                     // Look up the method
                     const method = struct_def.methods.get(call.method_name) orelse {
-                        std.debug.print("Type error: Struct '{s}' has no method '{s}'\n", .{ struct_name, call.method_name });
+                        diagPrint("Type error: Struct '{s}' has no method '{s}'\n", .{ struct_name, call.method_name });
                         return error.TypeError;
                     };
 
                     // Check argument count (excluding 'self' which is implicit)
                     const expected_args = method.param_types.len - 1; // -1 for self
                     if (call.arguments.len != expected_args) {
-                        std.debug.print("Type error: Method '{s}' expects {d} arguments but got {d}\n", .{ call.method_name, expected_args, call.arguments.len });
+                        diagPrint("Type error: Method '{s}' expects {d} arguments but got {d}\n", .{ call.method_name, expected_args, call.arguments.len });
                         return error.TypeError;
                     }
 
@@ -2302,7 +2323,7 @@ pub fn inferExpr(expr: *const Expr, env: *TypeEnvironment) error{ TypeError, Und
                         if (!isTypeCompatible(arg_type, expected_type)) {
                             var buf1: [256]u8 = undefined;
                             var buf2: [256]u8 = undefined;
-                            std.debug.print("Type error: Method '{s}' parameter {d} expects '{s}' but got '{s}'\n", .{ call.method_name, i, typeToString(expected_type, &buf1), typeToString(arg_type, &buf2) });
+                            diagPrint("Type error: Method '{s}' parameter {d} expects '{s}' but got '{s}'\n", .{ call.method_name, i, typeToString(expected_type, &buf1), typeToString(arg_type, &buf2) });
                             return error.TypeError;
                         }
                     }
@@ -2313,7 +2334,7 @@ pub fn inferExpr(expr: *const Expr, env: *TypeEnvironment) error{ TypeError, Und
                     // Handle generic struct instances like Counter<str>
                     // Look up the generic struct template
                     const template = env.getGenericStruct(instance.base_type) orelse {
-                        std.debug.print("Type error: Undefined generic struct '{s}'\n", .{instance.base_type});
+                        diagPrint("Type error: Undefined generic struct '{s}'\n", .{instance.base_type});
                         return error.UndefinedVariable;
                     };
 
@@ -2327,14 +2348,14 @@ pub fn inferExpr(expr: *const Expr, env: *TypeEnvironment) error{ TypeError, Und
                     }
 
                     const method = found_method orelse {
-                        std.debug.print("Type error: Struct '{s}' has no method '{s}'\n", .{ instance.base_type, call.method_name });
+                        diagPrint("Type error: Struct '{s}' has no method '{s}'\n", .{ instance.base_type, call.method_name });
                         return error.TypeError;
                     };
 
                     // Check argument count (excluding 'self' which is implicit)
                     const expected_args = method.parameters.len - 1; // -1 for self
                     if (call.arguments.len != expected_args) {
-                        std.debug.print("Type error: Method '{s}' expects {d} arguments but got {d}\n", .{ call.method_name, expected_args, call.arguments.len });
+                        diagPrint("Type error: Method '{s}' expects {d} arguments but got {d}\n", .{ call.method_name, expected_args, call.arguments.len });
                         return error.TypeError;
                     }
 
@@ -2347,7 +2368,7 @@ pub fn inferExpr(expr: *const Expr, env: *TypeEnvironment) error{ TypeError, Und
                         if (!isTypeCompatible(arg_type, expected_type)) {
                             var buf1: [256]u8 = undefined;
                             var buf2: [256]u8 = undefined;
-                            std.debug.print("Type error: Method '{s}' parameter {d} expects '{s}' but got '{s}'\n", .{ call.method_name, i, typeToString(expected_type, &buf1), typeToString(arg_type, &buf2) });
+                            diagPrint("Type error: Method '{s}' parameter {d} expects '{s}' but got '{s}'\n", .{ call.method_name, i, typeToString(expected_type, &buf1), typeToString(arg_type, &buf2) });
                             return error.TypeError;
                         }
                     }
@@ -2357,7 +2378,7 @@ pub fn inferExpr(expr: *const Expr, env: *TypeEnvironment) error{ TypeError, Und
                 },
                 else => {
                     var buf: [256]u8 = undefined;
-                    std.debug.print("Type error: Cannot call method on non-struct type '{s}'\n", .{typeToString(receiver_type, &buf)});
+                    diagPrint("Type error: Cannot call method on non-struct type '{s}'\n", .{typeToString(receiver_type, &buf)});
                     return error.TypeError;
                 },
             }
@@ -2365,7 +2386,7 @@ pub fn inferExpr(expr: *const Expr, env: *TypeEnvironment) error{ TypeError, Und
         .array_literal => |literal| {
             // Array literals: [1, 2, 3]
             if (literal.elements.len == 0) {
-                std.debug.print("Type error: Empty array literal requires an expected array type\n", .{});
+                diagPrint("Type error: Empty array literal requires an expected array type\n", .{});
                 return error.TypeError;
             }
 
@@ -2379,7 +2400,7 @@ pub fn inferExpr(expr: *const Expr, env: *TypeEnvironment) error{ TypeError, Und
                 if (!elem_type.eql(first_type)) {
                     var buf1: [256]u8 = undefined;
                     var buf2: [256]u8 = undefined;
-                    std.debug.print("Type error: Array elements must have same type. Expected '{s}' but element {d} is '{s}'\n", .{ typeToString(first_type, &buf1), i, typeToString(elem_type, &buf2) });
+                    diagPrint("Type error: Array elements must have same type. Expected '{s}' but element {d} is '{s}'\n", .{ typeToString(first_type, &buf1), i, typeToString(elem_type, &buf2) });
                     return error.TypeError;
                 }
             }
@@ -2401,7 +2422,7 @@ pub fn inferExpr(expr: *const Expr, env: *TypeEnvironment) error{ TypeError, Und
             // Check that index is an integer
             if (index_type != .int) {
                 var buf: [256]u8 = undefined;
-                std.debug.print("Type error: Array index must be int, got '{s}'\n", .{typeToString(index_type, &buf)});
+                diagPrint("Type error: Array index must be int, got '{s}'\n", .{typeToString(index_type, &buf)});
                 return error.TypeError;
             }
 
@@ -2416,7 +2437,7 @@ pub fn inferExpr(expr: *const Expr, env: *TypeEnvironment) error{ TypeError, Und
                 },
                 else => {
                     var buf: [256]u8 = undefined;
-                    std.debug.print("Type error: Cannot index non-array type '{s}'\n", .{typeToString(array_type, &buf)});
+                    diagPrint("Type error: Cannot index non-array type '{s}'\n", .{typeToString(array_type, &buf)});
                     return error.TypeError;
                 },
             }
@@ -2452,13 +2473,13 @@ pub fn inferExpr(expr: *const Expr, env: *TypeEnvironment) error{ TypeError, Und
             if (for_expr.is_range) {
                 // Range-based for loop expects integer start and end bounds
                 const end_expr = for_expr.range_end orelse {
-                    std.debug.print("Type error: Range for loop is missing an end bound\n", .{});
+                    diagPrint("Type error: Range for loop is missing an end bound\n", .{});
                     return error.TypeError;
                 };
                 const end_type = try inferExpr(end_expr, env);
 
                 if (iterable_type != .int or end_type != .int) {
-                    std.debug.print("Type error: Range for loop requires int bounds\n", .{});
+                    diagPrint("Type error: Range for loop requires int bounds\n", .{});
                     return error.TypeError;
                 }
 
@@ -2467,7 +2488,7 @@ pub fn inferExpr(expr: *const Expr, env: *TypeEnvironment) error{ TypeError, Und
             } else {
                 // Array-based for loop expects array type
                 if (iterable_type != .array) {
-                    std.debug.print("Type error: For loop requires array type\n", .{});
+                    diagPrint("Type error: For loop requires array type\n", .{});
                     return error.TypeError;
                 }
                 // Iterator variable has element type
@@ -2487,7 +2508,7 @@ pub fn inferExpr(expr: *const Expr, env: *TypeEnvironment) error{ TypeError, Und
 
             // All arms must return the same type
             if (match_expr.arms.len == 0) {
-                std.debug.print("Type error: Match expression must have at least one arm\n", .{});
+                diagPrint("Type error: Match expression must have at least one arm\n", .{});
                 return error.TypeError;
             }
 
@@ -2554,7 +2575,7 @@ pub fn inferExpr(expr: *const Expr, env: *TypeEnvironment) error{ TypeError, Und
                 if (!isTypeCompatible(arm_type, expected_type)) {
                     var buf1: [256]u8 = undefined;
                     var buf2: [256]u8 = undefined;
-                    std.debug.print("Type error: Match arms must return same type, got '{s}' and '{s}'\n", .{ typeToString(expected_type, &buf1), typeToString(arm_type, &buf2) });
+                    diagPrint("Type error: Match arms must return same type, got '{s}' and '{s}'\n", .{ typeToString(expected_type, &buf1), typeToString(arm_type, &buf2) });
                     return error.TypeError;
                 }
             }
@@ -2571,17 +2592,17 @@ pub fn inferExpr(expr: *const Expr, env: *TypeEnvironment) error{ TypeError, Und
             const expected_type = switch (object_type) {
                 .user_type => |struct_name| blk: {
                     const def = env.getStruct(struct_name) orelse {
-                        std.debug.print("Type error: Undefined struct '{s}'\n", .{struct_name});
+                        diagPrint("Type error: Undefined struct '{s}'\n", .{struct_name});
                         return error.UndefinedVariable;
                     };
                     break :blk def.fields.get(assign.field_name) orelse {
-                        std.debug.print("Type error: Struct '{s}' has no field '{s}'\n", .{ struct_name, assign.field_name });
+                        diagPrint("Type error: Struct '{s}' has no field '{s}'\n", .{ struct_name, assign.field_name });
                         return error.TypeError;
                     };
                 },
                 .generic_instance => |instance| blk: {
                     const template = env.getGenericStruct(instance.base_type) orelse {
-                        std.debug.print("Type error: Undefined generic struct '{s}'\n", .{instance.base_type});
+                        diagPrint("Type error: Undefined generic struct '{s}'\n", .{instance.base_type});
                         return error.UndefinedVariable;
                     };
                     var template_type: ?Type = null;
@@ -2592,13 +2613,13 @@ pub fn inferExpr(expr: *const Expr, env: *TypeEnvironment) error{ TypeError, Und
                         }
                     }
                     const field_type = template_type orelse {
-                        std.debug.print("Type error: Struct '{s}' has no field '{s}'\n", .{ instance.base_type, assign.field_name });
+                        diagPrint("Type error: Struct '{s}' has no field '{s}'\n", .{ instance.base_type, assign.field_name });
                         return error.TypeError;
                     };
                     break :blk try substituteTypeAlloc(env.allocator, field_type, template.type_params, instance.type_args, env);
                 },
                 else => {
-                    std.debug.print("Type error: Cannot access field on non-struct type\n", .{});
+                    diagPrint("Type error: Cannot access field on non-struct type\n", .{});
                     return error.TypeError;
                 },
             };
@@ -2607,7 +2628,7 @@ pub fn inferExpr(expr: *const Expr, env: *TypeEnvironment) error{ TypeError, Und
             if (!isTypeCompatible(value_type, expected_type)) {
                 var expected_buf: [256]u8 = undefined;
                 var actual_buf: [256]u8 = undefined;
-                std.debug.print("Type error: Field '{s}' expects '{s}' but got '{s}'\n", .{ assign.field_name, typeToString(expected_type, &expected_buf), typeToString(value_type, &actual_buf) });
+                diagPrint("Type error: Field '{s}' expects '{s}' but got '{s}'\n", .{ assign.field_name, typeToString(expected_type, &expected_buf), typeToString(value_type, &actual_buf) });
                 return error.TypeError;
             }
 
@@ -2620,14 +2641,14 @@ pub fn inferExpr(expr: *const Expr, env: *TypeEnvironment) error{ TypeError, Und
             // Check array type
             const array_type = try inferExpr(assign.array, env);
             if (array_type != .array) {
-                std.debug.print("Type error: Cannot index non-array type\n", .{});
+                diagPrint("Type error: Cannot index non-array type\n", .{});
                 return error.TypeError;
             }
 
             // Check index is int
             const index_type = try inferExpr(assign.index, env);
             if (index_type != .int) {
-                std.debug.print("Type error: Array index must be int\n", .{});
+                diagPrint("Type error: Array index must be int\n", .{});
                 return error.TypeError;
             }
 
@@ -2637,7 +2658,7 @@ pub fn inferExpr(expr: *const Expr, env: *TypeEnvironment) error{ TypeError, Und
             if (!isTypeCompatible(value_type, elem_type)) {
                 var buf1: [256]u8 = undefined;
                 var buf2: [256]u8 = undefined;
-                std.debug.print("Type error: Array element expects '{s}' but got '{s}'\n", .{ typeToString(elem_type, &buf1), typeToString(value_type, &buf2) });
+                diagPrint("Type error: Array element expects '{s}' but got '{s}'\n", .{ typeToString(elem_type, &buf1), typeToString(value_type, &buf2) });
                 return error.TypeError;
             }
 

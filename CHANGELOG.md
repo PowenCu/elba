@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-12
+
 ### Added
 - 📁 **File I/O and Command Execution**
   - `read_file(path)`, `write_file(path, content)`, and `file_exists(path)` for whole-file access relative to the working directory, plus `run_command(command)` which runs a shell command with inherited stdio and returns its exit code — the pieces needed for a self-hosted compiler driver
@@ -27,6 +29,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - Equality on unresolved type parameters (e.g. `Vec<T>.contains`) and on optionals of generic payloads now compares values instead of vacuously returning `true` or comparing inconsistent type descriptors
 - ✏️ **Method `self` Mutability and `-> unit`**
   - Non-generic methods can now mutate `self` fields, and `-> unit` return annotations parse as the builtin unit type
+- 🧰 **Shared Frontend Module and Diagnostic Sink**
+  - The lexer/parser/typechecker are exported as the `elba_frontend` module so tools such as the ELS language server can reuse them; the typechecker gained a `diagnostic_sink` hook and `suppress_diagnostics` flag for tools that own their output channel
 
 ## [0.3.0] - 2026-12-11
 

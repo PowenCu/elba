@@ -1829,7 +1829,9 @@ pub const Parser = struct {
                 return try self.parseMatch();
             },
             else => {
-                std.debug.print("Unexpected token in primary: {s}\n", .{@tagName(self.current.tag)});
+                if (!@import("typechecker.zig").suppress_diagnostics) {
+                    std.debug.print("Unexpected token in primary: {s}\n", .{@tagName(self.current.tag)});
+                }
                 return error.UnexpectedToken;
             },
         }
